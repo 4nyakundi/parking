@@ -20,6 +20,7 @@ function ensure_cloud_schema(PDO $pdo): void
                 `password_hash` VARCHAR(255) NOT NULL,
                 `full_name` VARCHAR(100) NOT NULL,
                 `role` ENUM('management','executive') NOT NULL DEFAULT 'management',
+                `google_email` VARCHAR(150) NULL UNIQUE,
                 `is_active` TINYINT(1) NOT NULL DEFAULT 1,
                 `must_change_password` TINYINT(1) NOT NULL DEFAULT 0,
                 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -78,7 +79,11 @@ function ensure_cloud_schema(PDO $pdo): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         ");
 
-        // Existing cloud installations also persist forced changes in the database.
+        // Existing cloud installations also persist forced changes and authorized Google emails.
+        if (!$pdo->query("SHOW COLUMNS FROM cloud_users LIKE 'google_email'")->fetch()) {
+            try { $pdo->exec('ALTER TABLE cloud_users ADD COLUMN google_email VARCHAR(150) NULL UNIQUE AFTER role'); }
+            catch (PDOException $e) { if ((int)($e->errorInfo[1] ?? 0) !== 1060) throw $e; }
+        }
         if (!$pdo->query("SHOW COLUMNS FROM cloud_users LIKE 'must_change_password'")->fetch()) {
             try { $pdo->exec('ALTER TABLE cloud_users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0'); }
             catch (PDOException $e) { if ((int)($e->errorInfo[1] ?? 0) !== 1060) throw $e; }

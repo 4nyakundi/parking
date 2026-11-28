@@ -5,7 +5,7 @@ if (isset($_GET['logout'])) {
     header('Location: login.php?notice=logged_out');
     exit;
 }
-if (!empty($_SESSION['cloud_user_id'])) { header('Location: index.php'); exit; }
+if (!empty($_SESSION['cloud_user_id']) && !empty($_SESSION['cloud_mfa_verified']) && !empty($_SESSION['cloud_auth_stamp'])) { header('Location: index.php'); exit; }
 $notice = $_GET['notice'] ?? '';
 ?>
 <!DOCTYPE html>
@@ -397,7 +397,7 @@ $notice = $_GET['notice'] ?? '';
 
         <div class="card-footer">
             Restricted Property Management Access.<br>
-            All remote queries and synchronization actions are audited &bull; <a href="../index.php">Main Portal</a>
+            All remote queries and synchronization actions are audited &bull; <a href="../login.php">All Staff Portals</a> &bull; <a href="../driver/">Driver Sign-In</a>
         </div>
     </div>
 </body>

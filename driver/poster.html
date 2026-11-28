@@ -159,7 +159,7 @@
 
     <div class="config-bar">
         <span>Target URL for QR:</span>
-        <input type="text" id="targetUrlInput" value="https://mombasa-mall-parking.web.app/">
+        <input type="text" id="targetUrlInput" value="https://mombasamall.co.ke/parking/">
         <button onclick="renderQr()">Update QR Code</button>
         <button onclick="setLocalUrl()" style="background:#475569;">Use Local IP</button>
         <button onclick="window.print()" style="background:#2563eb;">🖨️ Print Billboard (A3/A4)</button>
@@ -222,8 +222,8 @@
 
         function setLocalUrl() {
             const detected = (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1')
-                ? `${location.protocol}//${location.host}/parking/driver/`
-                : 'http://192.168.0.50/parking/driver/';
+                ? `${location.protocol}//${location.host}/parking/`
+                : 'http://192.168.0.50/parking/';
             document.getElementById('targetUrlInput').value = detected;
             renderQr();
         }

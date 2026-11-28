@@ -14,9 +14,9 @@ if (php_sapi_name() !== 'cli' && !isset($_GET['run_now'])) {
 
 require_once __DIR__ . '/../includes/cloud_sync_service.php';
 
-$config = require __DIR__ . '/../config/config.php';
+$config = get_config();
 $syncConfig = $config['cloud_sync'] ?? [];
-$interval = max(1, (int)($syncConfig['interval_minutes'] ?? 20));
+$interval = max(1, (int)($syncConfig['interval_minutes'] ?? 1));
 $segmentSize = max(1, min(500, (int)($syncConfig['batch_size'] ?? 50)));
 
 echo '[' . date('Y-m-d H:i:s') . "] Starting Cloud Sync Edge Worker...\n";

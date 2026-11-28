@@ -23,7 +23,7 @@ try {
         security_establish_session($db, $matches[0], 'local', false, 'pin');
         security_auth_event('local', (int)$matches[0]['id'], 'LOGIN_PIN');
         security_rate_success($reservations);
-        echo json_encode(['ok' => true, 'data' => ['id' => (int)$matches[0]['id'], 'role' => 'guard', 'full_name' => $matches[0]['full_name']]]); exit;
+        echo json_encode(['ok' => true, 'csrf_token' => csrf_token(), 'data' => ['id' => (int)$matches[0]['id'], 'role' => 'guard', 'full_name' => $matches[0]['full_name']]]); exit;
     }
     $table = $context === 'cloud' ? 'cloud_users' : 'users';
     $username = trim((string)($input['username'] ?? ''));

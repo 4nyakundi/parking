@@ -393,7 +393,7 @@
                 </button>
                 <div class="cam-status-pill">
                     <span class="pulse-dot"></span>
-                    <span id="camExitStatusLabel">Dahua NVR Exit (192.168.0.3 Ch 2): Online</span>
+                    <span id="camExitStatusLabel">Exit camera: Checking</span>
                 </div>
             </div>
 
@@ -431,7 +431,7 @@
             <div class="queue-cam-telemetry-row">
                 <div class="queue-cam-status-pill online" title="Dahua Entrance ANPR Camera: 192.168.1.230">
                     <span class="pulse-dot"></span>
-                    <span id="camEntranceStatusLabel">Gate 1 (192.168.1.230): Online</span>
+                    <span id="camEntranceStatusLabel">Entry camera: Checking</span>
                 </div>
                 <div class="queue-view-toggle" role="group" aria-label="Queue display">
                     <button type="button" class="btn-view-toggle" id="btnViewCompact" onclick="setQueueViewMode('compact')" title="Row view" aria-label="Row view" aria-pressed="false">
@@ -443,8 +443,12 @@
                 </div>
             </div>
 
-            <!-- Action Buttons: Clean 2-Button Row (Release Stale + Fast Queue Sync) -->
+            <!-- Action Buttons: Fetch Entry Camera + Release Stale + Fast Queue Sync -->
             <div class="queue-cam-actions">
+                <button type="button" class="btn-queue-fast-refresh" id="btnFetchCameraPlate" onclick="triggerCameraPlateFetch('entrance')" title="Fetch latest plate and snapshot from Gate 1 Entrance Camera (192.168.1.230)">
+                    <svg class="i-icon" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                    <span id="btnFetchCamText">Fetch Entry Plate</span>
+                </button>
                 <button type="button" class="btn-queue-release-stale" id="btnReleaseStaleQueue" onclick="releaseStaleQueue()" title="Release and clear unhandled records older than 15 mins to ease camera intake">
                     <svg class="i-icon" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                     <span id="btnReleaseStaleText">Release Stale</span>

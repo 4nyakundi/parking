@@ -1,235 +1,381 @@
 <?php
 /**
  * Mombasa Mall Basement Parking - Fetch Camera Plate & Snapshot Endpoint
- * Fetches real-time snapshot and plate data from Dahua NVR (192.168.0.3)
- * Channel 1 = Entrance Camera, Channel 2 = Exit Camera
- * and synchronizes live queue intake with the guard and driver portals.
+ * Fetches live snapshot and recent/manual plate data symmetrically for:
+ *   - Entrance Camera (192.168.1.230 / NVR Ch 1)
+ *   - Exit Camera (192.168.1.210 / NVR Ch 2)
+ * Aligns Data Bank lookup, restriction checks, snapshot saving, and live event emission.
  */
 
 declare(strict_types=1);
 
 header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
 
 require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../../includes/plate_helper.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 require_once __DIR__ . '/../../includes/events.php';
+require_once __DIR__ . '/../../includes/databank.php';
+require_once __DIR__ . '/../../includes/vehicle_restrictions.php';
+require_once __DIR__ . '/../../includes/gate_camera_service.php';
 
 $user = require_auth(true);
-$config = require __DIR__ . '/../../config/config.php';
+if (session_status() === PHP_SESSION_ACTIVE) {
+    // Release the PHP session file lock before probing camera/NVR network endpoints.
+    session_write_close();
+}
+$config = get_config();
 
 $rawInput = file_get_contents('php://input');
-$json = json_decode($rawInput, true) ?? [];
+$json = json_decode($rawInput, true);
+if (!is_array($json)) {
+    $json = [];
+}
+
+$targetCamera = parking_camera_role_from_payload($json, $_POST, $_GET, true);
+if ($targetCamera === null) {
+    http_response_code(422);
+    echo json_encode(['ok' => false, 'error' => 'Provide a valid, unambiguous camera role (entrance or exit).']);
+    exit;
+}
+
 $manualPlate = trim((string)($json['plate'] ?? $_POST['plate'] ?? $_GET['plate'] ?? ''));
-$targetCamera = in_array(strtolower((string)($json['camera'] ?? $_POST['camera'] ?? $_GET['camera'] ?? '')), ['exit', 'cam2'], true) ? 'exit' : 'entrance';
+$wizardOnly = !empty($json['wizard_only']) || !empty($_POST['wizard_only']) || !empty($_GET['wizard_only']);
 
-$camConfig = $config['alpr'][$targetCamera] ?? [];
-$nvrConfig = $config['alpr']['nvr'] ?? [];
-
-$camIp   = $camConfig['ip'] ?? ($targetCamera === 'exit' ? '192.168.0.3' : '192.168.0.3');
-$camUser = $camConfig['username'] ?? 'admin';
-$camPass = $camConfig['password'] ?? '';
-$directSnapUrl = $camConfig['snapshot_url'] ?? "http://{$camIp}/cgi-bin/snapshot.cgi?channel=1";
-
-$nvrChannel = (int)($camConfig['nvr_channel'] ?? ($targetCamera === 'exit' ? 2 : 1));
-$nvrIp = $nvrConfig['ip'] ?? '192.168.0.3';
-$nvrUser = $nvrConfig['username'] ?? 'admin';
-$nvrPass = $nvrConfig['password'] ?? '';
-$nvrSnapUrl = $camConfig['nvr_snapshot_url'] ?? "http://{$nvrIp}/cgi-bin/snapshot.cgi?channel={$nvrChannel}";
-
-$endpoints = [
-    [
-        'url'    => $directSnapUrl,
-        'user'   => $camUser,
-        'pass'   => $camPass,
-        'source' => "Dahua ITC Camera Direct ({$camIp})",
-    ],
-    [
-        'url'    => "http://{$camIp}/cgi-bin/snapshot.cgi?channel=1",
-        'user'   => $camUser,
-        'pass'   => $camPass,
-        'source' => "Camera Direct Snapshot ({$camIp})",
-    ],
-    [
-        'url'    => "https://192.168.1.3/cgi-bin/snapshot.cgi?channel={$nvrChannel}",
-        'user'   => $nvrUser,
-        'pass'   => $nvrPass,
-        'source' => "Dahua NVR (192.168.1.3 Ch {$nvrChannel})",
-    ],
-    [
-        'url'    => "https://192.168.0.3/cgi-bin/snapshot.cgi?channel={$nvrChannel}",
-        'user'   => $nvrUser,
-        'pass'   => $nvrPass,
-        'source' => "Dahua NVR Fallback (192.168.0.3 Ch {$nvrChannel})",
-    ],
-];
-
-if (!empty($nvrConfig['ip_lan']) && $nvrConfig['ip_lan'] !== '192.168.0.3') {
-    $endpoints[] = [
-        'url'    => "http://{$nvrConfig['ip_lan']}/cgi-bin/snapshot.cgi?channel={$nvrChannel}",
-        'user'   => $nvrUser,
-        'pass'   => $nvrPass,
-        'source' => "Dahua NVR LAN ({$nvrConfig['ip_lan']} Ch {$nvrChannel})",
-    ];
-}
-
-$startTime = microtime(true);
+// 1. Fetch live snapshot using shared camera-direct + NVR fallback helper (short timeout so offline gates return fast)
+$snapFetch = parking_camera_fetch_snapshot($config, $targetCamera, 1, 2);
+$cameraOnline = (bool)$snapFetch['ok'];
 $snapshotRelPath = null;
-$cameraOnline = false;
-$activeSource = '';
-$imageBinary = null;
-$lastErr = '';
-
-// 1. Fetch live snapshot from Dahua NVR (192.168.0.3)
-foreach ($endpoints as $ep) {
-    $ch = curl_init($ep['url']);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST | CURLAUTH_BASIC);
-    curl_setopt($ch, CURLOPT_USERPWD, "{$ep['user']}:{$ep['pass']}");
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 2);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 3);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-    $res = curl_exec($ch);
-    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $err = curl_error($ch);
-    curl_close($ch);
-
-    if ($code === 200 && !empty($res) && strlen($res) > 1000) {
-        $imageBinary = $res;
-        $cameraOnline = true;
-        $activeSource = $ep['source'];
-        break;
-    } else {
-        $lastErr = "{$ep['source']} [HTTP {$code}]: " . ($err ?: 'No data');
-    }
+if ($cameraOnline && is_string($snapFetch['binary'])) {
+    $snapshotRelPath = parking_camera_save_snapshot(
+        $config,
+        $targetCamera,
+        $manualPlate !== '' ? $manualPlate : 'live',
+        $snapFetch['binary'],
+        'cam'
+    );
 }
 
-$latencyMs = (int)round((microtime(true) - $startTime) * 1000);
-
-if ($cameraOnline && $imageBinary !== null) {
-    $dateFolder = date('Y/m/d');
-    $fullDir = __DIR__ . '/../../storage/snapshots/' . $dateFolder;
-    if (!is_dir($fullDir)) {
-        mkdir($fullDir, 0777, true);
-    }
-    $fileName = sprintf('cam_%s_live_%s_%s.jpg', $targetCamera, date('His'), substr(md5(uniqid()), 0, 6));
-    $filePath = $fullDir . '/' . $fileName;
-    file_put_contents($filePath, $imageBinary);
-    $snapshotRelPath = 'storage/snapshots/' . $dateFolder . '/' . $fileName;
-}
+$camIp = (string)$snapFetch['camera_ip'];
+$nvrChannel = (int)$snapFetch['nvr_channel'];
+$gateLabel = $targetCamera === 'exit' ? "Gate 2 Exit Camera ({$camIp})" : "Gate 1 Entrance Camera ({$camIp})";
 
 try {
     $db = get_db();
 
-    // Update device_health for Target Camera
-    $camDeviceKey = ($targetCamera === 'exit') ? 'exit_cam' : 'entrance_cam';
+    // Update device_health for target camera symmetrically
     $camStatus = $cameraOnline ? 'OK' : 'OFFLINE';
-    $msg = $cameraOnline ? "Dahua {$targetCamera} active via {$activeSource} (Latency: {$latencyMs}ms)" : "Camera & NVR unreachable: {$lastErr}";
-    try {
-        $db->prepare('
-            INSERT INTO device_health (device, status, last_checked_at, message)
-            VALUES (:device, :status, NOW(), :msg)
-            ON DUPLICATE KEY UPDATE status = VALUES(status), last_checked_at = NOW(), message = VALUES(message)
-        ')->execute([
-            ':device' => $camDeviceKey,
-            ':status' => $camStatus,
-            ':msg'    => $msg,
-        ]);
-    } catch (Throwable) {}
+    $healthMsg = $cameraOnline
+        ? "Dahua {$targetCamera} active via {$snapFetch['source']} (Latency: {$snapFetch['latency_ms']}ms)"
+        : "Camera & NVR unreachable: {$snapFetch['error']}";
+    gate_camera_record_health($db, $targetCamera, $camStatus, $healthMsg);
 
-    // 2. Determine Plate Number
+    // 2. Determine plate number & fallback snapshot symmetrically for target camera
     $detectedPlate = '';
-    if (!empty($manualPlate)) {
+    $fallbackSnapshotPath = null;
+    if ($manualPlate !== '') {
         $detectedPlate = PlateHelper::clean($manualPlate);
     } else {
-        // Look for the most recent plate seen by target camera within last 2 minutes
+        // Primary: recent detection on target camera within last 2 minutes
         $detStmt = $db->prepare('
-            SELECT plate_clean 
-            FROM alpr_detections 
+            SELECT plate_clean, snapshot_path
+            FROM alpr_detections
             WHERE camera = :cam AND created_at >= (NOW() - INTERVAL 2 MINUTE)
             ORDER BY id DESC LIMIT 1
         ');
         $detStmt->execute([':cam' => $targetCamera]);
-        $recentDet = $detStmt->fetchColumn();
-        if ($recentDet) {
-            $detectedPlate = $recentDet;
-        } else {
-            // Check newest detection in table if within last 1 hour
-            $detStmt2 = $db->prepare('
-                SELECT plate_clean 
-                FROM alpr_detections 
-                WHERE camera = :cam AND created_at >= (NOW() - INTERVAL 1 HOUR)
-                ORDER BY id DESC LIMIT 1
-            ');
-            $detStmt2->execute([':cam' => $targetCamera]);
-            $detectedPlate = $detStmt2->fetchColumn() ?: '';
+        $recentDet = $detStmt->fetch();
 
-            // Check pending queue if no recent detection
-            if (empty($detectedPlate) && $targetCamera === 'entrance') {
-                $visStmtPend = $db->query('SELECT plate_number FROM visitors WHERE status = "PENDING" ORDER BY id DESC LIMIT 1');
-                $detectedPlate = $visStmtPend->fetchColumn() ?: '';
-            } elseif (empty($detectedPlate) && $targetCamera === 'exit') {
-                $actStmtExit = $db->query('SELECT plate_number FROM parking_sessions WHERE status = "ACTIVE" ORDER BY entry_time ASC LIMIT 1');
-                $detectedPlate = $actStmtExit->fetchColumn() ?: '';
+        if ($recentDet && !empty($recentDet['plate_clean'])) {
+            $detectedPlate = (string)$recentDet['plate_clean'];
+            $fallbackSnapshotPath = $recentDet['snapshot_path'] ?: null;
+        } elseif ($targetCamera === 'entrance') {
+            // Symmetrical 15-minute unhandled detection fallback on entrance
+            $detStmt2 = $db->prepare('
+                SELECT d.plate_clean, d.snapshot_path
+                FROM alpr_detections d
+                WHERE d.camera = "entrance"
+                  AND d.created_at >= (NOW() - INTERVAL 15 MINUTE)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM parking_sessions s
+                      WHERE s.plate_number = d.plate_clean
+                        AND (s.status = "ACTIVE" OR (s.status = "COMPLETED" AND s.exit_time >= d.created_at))
+                  )
+                ORDER BY d.id DESC LIMIT 1
+            ');
+            $detStmt2->execute();
+            $fallbackDet = $detStmt2->fetch();
+            if ($fallbackDet && !empty($fallbackDet['plate_clean'])) {
+                $detectedPlate = (string)$fallbackDet['plate_clean'];
+                $fallbackSnapshotPath = $fallbackDet['snapshot_path'] ?: null;
+            } else {
+                $visStmtPend = $db->query('
+                    SELECT v.plate_number
+                    FROM visitors v
+                    WHERE v.status = "PENDING"
+                      AND v.created_at >= (NOW() - INTERVAL 15 MINUTE)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM parking_sessions s
+                          WHERE s.plate_number = v.plate_number AND s.status = "ACTIVE"
+                      )
+                    ORDER BY v.id DESC LIMIT 1
+                ');
+                $detectedPlate = (string)($visStmtPend->fetchColumn() ?: '');
+            }
+        } else {
+            // Symmetrical 15-minute unhandled detection fallback on exit (active or uncollected departure)
+            $detStmt2 = $db->prepare('
+                SELECT d.plate_clean, d.snapshot_path
+                FROM alpr_detections d
+                WHERE d.camera = "exit"
+                  AND d.created_at >= (NOW() - INTERVAL 15 MINUTE)
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM parking_sessions sa
+                          WHERE sa.plate_number = d.plate_clean AND sa.status = "ACTIVE"
+                      )
+                      OR NOT EXISTS (
+                          SELECT 1 FROM parking_sessions sc
+                          WHERE sc.plate_number = d.plate_clean
+                            AND sc.status = "COMPLETED"
+                            AND sc.exit_time >= d.created_at
+                      )
+                  )
+                ORDER BY d.id DESC LIMIT 1
+            ');
+            $detStmt2->execute();
+            $fallbackDet = $detStmt2->fetch();
+            if ($fallbackDet && !empty($fallbackDet['plate_clean'])) {
+                $detectedPlate = (string)$fallbackDet['plate_clean'];
+                $fallbackSnapshotPath = $fallbackDet['snapshot_path'] ?: null;
             }
         }
     }
 
+    if (!$snapshotRelPath && $fallbackSnapshotPath) {
+        $snapshotRelPath = $fallbackSnapshotPath;
+    }
+
     $cleanPlate = PlateHelper::clean($detectedPlate);
-    if (empty($cleanPlate) || !PlateHelper::validate($cleanPlate)) {
+    if ($cleanPlate === '' || !PlateHelper::validate($cleanPlate)) {
         echo json_encode([
             'ok'            => true,
+            'camera'        => $targetCamera,
+            'camera_ip'     => $camIp,
+            'nvr_channel'   => $nvrChannel,
             'camera_online' => $cameraOnline,
             'snapshot_url'  => $snapshotRelPath,
             'plate_found'   => false,
-            'message'       => 'Dahua NVR (192.168.0.3) is active. No vehicle plate currently in detection zone.',
+            'message'       => $cameraOnline
+                ? "{$gateLabel} is online. No vehicle plate currently in detection zone."
+                : "{$gateLabel} is unreachable and no recent detection was found.",
         ]);
         exit;
     }
 
     $displayPlate = PlateHelper::format($cleanPlate);
 
-    // Check if vehicle is already parked inside
-    $actStmt = $db->prepare('SELECT id, ticket_id, entry_time FROM parking_sessions WHERE plate_number = :plate AND status = "ACTIVE" LIMIT 1');
+    if ($targetCamera === 'exit') {
+        $exitStmt = $db->prepare('
+            SELECT s.id, s.ticket_id, s.driver_name, s.driver_phone, s.destination, s.entry_time,
+                   s.entry_snapshot, s.exit_snapshot, e.approved_until,
+                   TIMESTAMPDIFF(MINUTE, s.entry_time, NOW()) AS duration_minutes
+            FROM parking_sessions s
+            LEFT JOIN parking_extensions e ON e.session_id = s.id
+            WHERE s.plate_number = :plate AND s.status = "ACTIVE"
+            ORDER BY s.id DESC LIMIT 1
+        ');
+        $exitStmt->execute([':plate' => $cleanPlate]);
+        $activeExit = $exitStmt->fetch();
+
+        if ($activeExit) {
+            $sessId = (int)$activeExit['id'];
+            if ($snapshotRelPath) {
+                $db->prepare('UPDATE parking_sessions SET exit_snapshot = ? WHERE id = ?')
+                   ->execute([$snapshotRelPath, $sessId]);
+            }
+
+            if ($manualPlate !== '') {
+                $db->prepare('
+                    INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, matched_session_id, created_at)
+                    VALUES ("exit", :raw, :clean, 0.95, :snap, :sess_id, NOW())
+                ')->execute([
+                    ':raw'     => $detectedPlate,
+                    ':clean'   => $cleanPlate,
+                    ':snap'    => $snapshotRelPath,
+                    ':sess_id' => $sessId,
+                ]);
+            }
+
+            $policy = vehicle_exit_policy($db, $cleanPlate, $sessId);
+            $candidate = gate_camera_exit_candidate_payload($db, $activeExit, $cleanPlate, $snapshotRelPath, $policy);
+
+            fire_event('exit_candidate', $candidate);
+            if ($policy['requires_supervisor']) {
+                fire_event('vehicle_restricted', array_merge($policy, [
+                    'detection_id'    => 0,
+                    'camera'          => 'exit',
+                    'plate_number'    => $cleanPlate,
+                    'formatted_plate' => $displayPlate,
+                    'session_id'      => $sessId,
+                    'snapshot_url'    => $snapshotRelPath,
+                    'detected_at'     => date('Y-m-d H:i:s'),
+                ]));
+            }
+
+            echo json_encode([
+                'ok'            => true,
+                'camera'        => 'exit',
+                'camera_ip'     => $camIp,
+                'nvr_channel'   => $nvrChannel,
+                'camera_online' => $cameraOnline,
+                'plate_found'   => true,
+                'already_exited'=> false,
+                'data'          => $candidate,
+            ]);
+            exit;
+        }
+
+        // No active session: check if already completed earlier today (with no newer entrance)
+        $priorExit = gate_camera_find_recent_prior_exit($db, $cleanPlate);
+        $policy = vehicle_exit_policy($db, $cleanPlate);
+        if ($policy['requires_supervisor']) {
+            fire_event('vehicle_restricted', array_merge($policy, [
+                'detection_id'    => 0,
+                'camera'          => 'exit',
+                'plate_number'    => $cleanPlate,
+                'formatted_plate' => $displayPlate,
+                'session_id'      => 0,
+                'snapshot_url'    => $snapshotRelPath,
+                'detected_at'     => date('Y-m-d H:i:s'),
+            ]));
+        }
+
+        if ($priorExit) {
+            echo json_encode([
+                'ok'             => true,
+                'camera'         => 'exit',
+                'camera_ip'      => $camIp,
+                'nvr_channel'    => $nvrChannel,
+                'camera_online'  => $cameraOnline,
+                'plate_found'    => true,
+                'already_exited' => true,
+                'message'        => "Exit already recorded today for {$displayPlate} (Ticket #{$priorExit['ticket_id']}) at " . date('h:i A', strtotime($priorExit['exit_time'])) . '.',
+                'data'           => [
+                    'session_id'        => (int)$priorExit['id'],
+                    'ticket_id'         => $priorExit['ticket_id'],
+                    'plate_number'      => $cleanPlate,
+                    'formatted_plate'   => $displayPlate,
+                    'exit_time'         => $priorExit['exit_time'],
+                    'exit_time_display' => date('h:i A', strtotime($priorExit['exit_time'])),
+                    'snapshot_url'      => $snapshotRelPath,
+                    'restriction'       => $policy['requires_supervisor'] ? $policy : null,
+                ],
+            ]);
+            exit;
+        }
+
+        $pendExitStmt = $db->prepare('SELECT id, driver_name, driver_phone, destination FROM visitors WHERE plate_number = :plate AND status = "PENDING" ORDER BY id DESC LIMIT 1');
+        $pendExitStmt->execute([':plate' => $cleanPlate]);
+        $pendExit = $pendExitStmt->fetch();
+        $bankExit = DataBank::lookup($cleanPlate);
+
+        echo json_encode([
+            'ok'            => true,
+            'camera'        => 'exit',
+            'camera_ip'     => $camIp,
+            'nvr_channel'   => $nvrChannel,
+            'camera_online' => $cameraOnline,
+            'plate_found'   => true,
+            'already_exited'=> false,
+            'data'          => [
+                'session_id'         => null,
+                'pending_request_id' => $pendExit ? (int)$pendExit['id'] : null,
+                'ticket_id'          => null,
+                'plate_number'       => $cleanPlate,
+                'formatted_plate'    => $displayPlate,
+                'driver_name'        => $pendExit ? ($pendExit['driver_name'] ?: null) : (($bankExit['driver_name'] ?? '') !== 'Visitor' ? ($bankExit['driver_name'] ?? null) : null),
+                'driver_phone'       => $pendExit && !empty($pendExit['driver_phone']) ? PhoneHelper::formatDisplay((string)$pendExit['driver_phone']) : (!empty($bankExit['driver_phone']) ? PhoneHelper::formatDisplay((string)$bankExit['driver_phone']) : null),
+                'destination'        => $pendExit ? ($pendExit['destination'] ?: null) : ($bankExit['default_destination'] ?? null),
+                'entry_time'         => null,
+                'snapshot_url'       => $snapshotRelPath,
+                'unmatched'          => true,
+                'restriction'        => $policy['requires_supervisor'] ? $policy : null,
+            ],
+        ]);
+        exit;
+    }
+
+    // Entrance camera: check if vehicle is already parked inside
+    $actStmt = $db->prepare('SELECT id, ticket_id, entry_time, driver_name, destination FROM parking_sessions WHERE plate_number = :plate AND status = "ACTIVE" LIMIT 1');
     $actStmt->execute([':plate' => $cleanPlate]);
     $activeInside = $actStmt->fetch();
 
     if ($activeInside) {
+        $activePolicy = vehicle_exit_policy($db, $cleanPlate, (int)$activeInside['id']);
+        $entryDisplay = date('h:i A', strtotime($activeInside['entry_time']));
+        if (!$wizardOnly) {
+            fire_event('alpr_banner_entrance', [
+                'camera'             => 'entrance',
+                'plate_number'       => $cleanPlate,
+                'formatted_plate'    => $displayPlate,
+                'confidence'         => 0.95,
+                'snapshot_url'       => $snapshotRelPath,
+                'time'               => date('H:i:s'),
+                'entry_time_display' => $entryDisplay,
+                'is_duplicate'       => true,
+                'ticket_id'          => $activeInside['ticket_id'],
+            ]);
+        }
+
         echo json_encode([
-            'ok'             => true,
-            'camera_online'  => $cameraOnline,
-            'is_duplicate'   => true,
-            'plate_number'   => $cleanPlate,
-            'formatted_plate'=> $displayPlate,
-            'snapshot_url'   => $snapshotRelPath,
-            'message'        => "Vehicle {$displayPlate} is already parked inside with Ticket #{$activeInside['ticket_id']}.",
+            'ok'                => true,
+            'camera'            => 'entrance',
+            'camera_ip'         => $camIp,
+            'nvr_channel'       => $nvrChannel,
+            'camera_online'     => $cameraOnline,
+            'plate_found'       => false,
+            'is_duplicate'      => true,
+            'session_id'        => (int)$activeInside['id'],
+            'ticket_id'         => $activeInside['ticket_id'],
+            'entry_time_display'=> $entryDisplay,
+            'plate_number'      => $cleanPlate,
+            'formatted_plate'   => $displayPlate,
+            'snapshot_url'      => $snapshotRelPath,
+            'active_session'    => $activeInside,
+            'restriction'       => $activePolicy['requires_supervisor'] ? $activePolicy : null,
+            'message'           => "Vehicle {$displayPlate} is already parked inside with Ticket #{$activeInside['ticket_id']}.",
         ]);
         exit;
     }
 
     // Check if already in pending visitors
-    $visStmt = $db->prepare('SELECT id, driver_name, driver_phone, destination FROM visitors WHERE plate_number = :plate AND status = "PENDING" ORDER BY id DESC LIMIT 1');
+    $visStmt = $db->prepare('SELECT id, driver_name, driver_phone, destination, created_at FROM visitors WHERE plate_number = :plate AND status = "PENDING" ORDER BY id DESC LIMIT 1');
     $visStmt->execute([':plate' => $cleanPlate]);
     $existing = $visStmt->fetch();
 
+    $bankProfile = DataBank::lookup($cleanPlate);
+    $policy = vehicle_exit_policy($db, $cleanPlate);
+
     $requestId = null;
-    $driverName = 'Visitor';
-    $driverPhone = '';
-    $destination = 'Mombasa Mall';
+    $driverName = $existing
+        ? ($existing['driver_name'] ?: 'Visitor')
+        : ((!empty($bankProfile['driver_name']) && $bankProfile['driver_name'] !== 'Visitor') ? $bankProfile['driver_name'] : 'Visitor');
+    $driverPhone = $existing
+        ? ($existing['driver_phone'] ?: '')
+        : ($bankProfile['driver_phone'] ?? '');
+    $destination = $existing
+        ? ($existing['destination'] ?: 'G-01 Naivas Supermarket')
+        : (!empty($bankProfile['default_destination']) ? $bankProfile['default_destination'] : 'G-01 Naivas Supermarket');
+    $isFrequent = !empty($bankProfile['is_frequent']);
+    $visitCount = (int)($bankProfile['visit_count'] ?? 0);
+    $category = $bankProfile['category'] ?? ($isFrequent ? 'frequent' : 'regular');
+    $categoryNotes = $bankProfile['notes'] ?? ($isFrequent ? "Frequent Client ({$visitCount} past visits)" : '');
 
-    // Check registered vehicles
-    $regStmt = $db->prepare('SELECT owner_name, phone, category, notes FROM registered_vehicles WHERE plate_number = :plate AND is_active = 1 LIMIT 1');
-    $regStmt->execute([':plate' => $cleanPlate]);
-    $regVehicle = $regStmt->fetch();
-
-    if ($regVehicle) {
-        $driverName  = !empty($regVehicle['owner_name']) ? $regVehicle['owner_name'] : $driverName;
-        $driverPhone = !empty($regVehicle['phone']) ? $regVehicle['phone'] : $driverPhone;
-    }
-
-    if ($existing) {
+    if ($wizardOnly) {
+        $requestId = $existing ? (int)$existing['id'] : null;
+    } elseif ($existing) {
         $requestId = (int)$existing['id'];
         $db->prepare('UPDATE visitors SET alpr_verified = 1 WHERE id = ?')->execute([$requestId]);
     } else {
@@ -245,23 +391,24 @@ try {
         ]);
         $requestId = (int)$db->lastInsertId();
 
-        // Save detection record
-        $insDet = $db->prepare('
-            INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, matched_request_id, created_at)
-            VALUES (:cam, :plate, :clean, 0.95, :snap, :req_id, NOW())
-        ');
-        $insDet->execute([
-            ':cam'    => $targetCamera,
-            ':plate'  => $detectedPlate,
-            ':clean'  => $cleanPlate,
-            ':snap'   => $snapshotRelPath,
-            ':req_id' => $requestId,
-        ]);
+        // Save detection record only if manual plate or no very recent detection exists
+        $recentCheck = $db->prepare('SELECT id FROM alpr_detections WHERE camera = "entrance" AND plate_clean = ? AND created_at >= (NOW() - INTERVAL 30 SECOND) LIMIT 1');
+        $recentCheck->execute([$cleanPlate]);
+        if ($manualPlate !== '' || !$recentCheck->fetchColumn()) {
+            $db->prepare('
+                INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, matched_request_id, created_at)
+                VALUES ("entrance", :plate, :clean, 0.95, :snap, :req_id, NOW())
+            ')->execute([
+                ':plate'  => $detectedPlate,
+                ':clean'  => $cleanPlate,
+                ':snap'   => $snapshotRelPath,
+                ':req_id' => $requestId,
+            ]);
+        }
 
         $nowTime = date('Y-m-d H:i:s');
         $nowDisplay = date('h:i A');
 
-        // Dispatch new_request event
         fire_event('new_request', [
             'id'                 => $requestId,
             'request_id'         => $requestId,
@@ -278,14 +425,45 @@ try {
             'entry_time_display' => $nowDisplay,
             'wait_seconds'       => 0,
             'wait_text'          => 'Just now',
-            'category'           => $regVehicle['category'] ?? 'regular',
-            'category_notes'     => $regVehicle['notes'] ?? '',
+            'category'           => $category,
+            'category_notes'     => $categoryNotes,
             'vehicle_type'       => PlateHelper::detectType($cleanPlate),
+            'is_frequent'        => $isFrequent,
+            'visit_count'        => $visitCount,
+            'skip_details'       => $isFrequent,
         ]);
+    }
+
+    if (!$wizardOnly) {
+        fire_event('alpr_banner_entrance', [
+            'camera'             => 'entrance',
+            'plate_number'       => $cleanPlate,
+            'formatted_plate'    => $displayPlate,
+            'confidence'         => 0.95,
+            'snapshot_url'       => $snapshotRelPath,
+            'time'               => date('H:i:s'),
+            'entry_time_display' => date('h:i A'),
+            'request_id'         => $requestId,
+        ]);
+
+        if ($policy['requires_supervisor']) {
+            fire_event('vehicle_restricted', array_merge($policy, [
+                'detection_id'    => 0,
+                'camera'          => 'entrance',
+                'plate_number'    => $cleanPlate,
+                'formatted_plate' => $displayPlate,
+                'session_id'      => 0,
+                'snapshot_url'    => $snapshotRelPath,
+                'detected_at'     => date('Y-m-d H:i:s'),
+            ]));
+        }
     }
 
     echo json_encode([
         'ok'            => true,
+        'camera'        => 'entrance',
+        'camera_ip'     => $camIp,
+        'nvr_channel'   => $nvrChannel,
         'camera_online' => $cameraOnline,
         'plate_found'   => true,
         'data'          => [
@@ -296,10 +474,15 @@ try {
             'driver_phone'    => $driverPhone,
             'destination'     => $destination,
             'snapshot_url'    => $snapshotRelPath,
+            'category'        => $category,
+            'is_frequent'     => $isFrequent,
+            'visit_count'     => $visitCount,
+            'restriction'     => $policy['requires_supervisor'] ? $policy : null,
         ],
     ]);
-
 } catch (Throwable $e) {
+    error_log('FETCH CAMERA PLATE ERROR: ' . $e->getMessage());
+    http_response_code(500);
     echo json_encode([
         'ok'    => false,
         'error' => 'Database error: ' . $e->getMessage(),

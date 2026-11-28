@@ -125,6 +125,13 @@ def clean_kenyan_plate(raw_text):
         else:
             return "GK" + correct_string(clean[2:3], DIGIT_TO_LETTER) + correct_string(clean[3:6], LETTER_TO_DIGIT)
 
+    # Government (7 chars: GKA 123A)
+    if length == 7 and clean.startswith("G"):
+        l1 = correct_string(clean[0:3], DIGIT_TO_LETTER)
+        d  = correct_string(clean[3:6], LETTER_TO_DIGIT)
+        l2 = correct_string(clean[6:7], DIGIT_TO_LETTER)
+        return l1 + d + l2
+
     # County Government (e.g. 47CG123A, 01CG001A)
     if length == 8 and re.match(r'^[0-9OIZSB]{2}(CG|CP|CV)[0-9OIZSB]{3}[A-Z0-9]$', clean):
         code = correct_string(clean[0:2], LETTER_TO_DIGIT)
@@ -136,6 +143,9 @@ def clean_kenyan_plate(raw_text):
 
 def validate_kenyan_plate(clean_plate):
     if not clean_plate or len(clean_plate) < 4 or len(clean_plate) > 10:
+        return False
+
+    if clean_plate in {"NULL", "NONE", "UNKNOWN", "NOPLATE", "UNDEFINED", "TEST"}:
         return False
 
     # 1. Reject 4-letter motorcycle plates (KMCA 001A - boda boda)
@@ -170,7 +180,14 @@ def validate_kenyan_plate(clean_plate):
     if re.match(r'^CG(0[1-9]|[1-4][0-9])?[0-9]{1,4}[A-Z]?$', clean_plate):
         return True
 
-    # Reject non-conforming formats
+    # 9. Diplomatic Plates (29 CD 123 K, CD 123, UN 123)
+    if re.match(r'^([0-9]{1,3})?(CD|UN)[0-9]{1,4}[A-Z]?$', clean_plate):
+        return True
+
+    # 10. Custom / Personalized ANPR Reads (4 to 9 alphanumeric chars)
+    if 4 <= len(clean_plate) <= 9 and re.match(r'^[A-Z0-9]+$', clean_plate):
+        return True
+
     return False
 
 # Thread-safe Camera Capture Worker

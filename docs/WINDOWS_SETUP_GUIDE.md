@@ -200,6 +200,12 @@ schtasks /create /tn "MombasaParking_WhatsAppWorker" /tr "C:\xampp\php\php.exe C
 schtasks /create /tn "MombasaParking_NightlyBackup" /tr "C:\xampp\htdocs\parking\scripts\backup.bat" /sc daily /st 02:00 /ru SYSTEM /f
 ```
 
+### Job 4: Recover Missed Exit-Camera Events (Every 10 minutes)
+```cmd
+schtasks /create /tn "MombasaParking_ExitReconciliation" /tr "C:\xampp\php\php.exe C:\xampp\htdocs\parking\workers\exit_reconciliation_worker.php" /sc minute /mo 10 /ru SYSTEM /f
+```
+This checks recorded exit-camera detections from the last 24 hours and closes only matching, still-active overstay visits. Clamped, incident, or blacklisted vehicles remain active for supervisor review.
+
 ---
 
 ## 10. Remote Cloud Management Mirror Deployment

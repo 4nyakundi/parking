@@ -22,7 +22,7 @@ $redirect = $_GET['redirect'] ?? '';
 $isAjax = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
     || (strpos($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json') !== false);
 
-if (!empty($redirect) && in_array($redirect, ['../admin/login.php', '../../admin/login.php', '../guard/', '../../guard/'], true)) {
+if (!empty($redirect) && in_array($redirect, ['../admin/login.php', '../../admin/login.php', '../guard/', '../../guard/', '../../login.php', '../../login.php?notice=logged_out'], true)) {
     header('Location: ' . $redirect);
     exit;
 }

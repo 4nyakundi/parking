@@ -5,8 +5,8 @@
  */
 require_once __DIR__ . '/../includes/session.php';
 
-// If already authenticated as supervisor or admin, proceed directly to dashboard
-if (!empty($_SESSION['user_id']) && in_array($_SESSION['role'] ?? '', ['supervisor', 'admin'], true)) {
+// If already authenticated with verified 2FA as supervisor or admin, proceed directly to dashboard
+if (!empty($_SESSION['user_id']) && !empty($_SESSION['mfa_verified']) && !empty($_SESSION['auth_stamp']) && in_array($_SESSION['role'] ?? '', ['supervisor', 'admin'], true)) {
     header('Location: index.php');
     exit;
 }
@@ -415,7 +415,7 @@ $notice = $_GET['notice'] ?? '';
 
         <div class="card-footer">
             Security &amp; Facility Operations Personnel Only.<br>
-            Guard station available at <a href="../guard/">Guard Tablet Portal</a> &bull; <a href="../index.php">Main Portal</a>
+            <a href="../login.php">All Staff Portals</a> &bull; <a href="../driver/">Driver Self Sign-In</a>
         </div>
     </div>
 

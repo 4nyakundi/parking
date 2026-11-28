@@ -18,50 +18,38 @@ error_reporting(E_ALL);
 ini_set('display_errors', '1');
 date_default_timezone_set('Africa/Nairobi');
 
-$configFile = __DIR__ . '/../config/config.php';
-$config = require $configFile;
-if (file_exists(__DIR__ . '/../config/config.local.php')) {
-    $localConfig = require __DIR__ . '/../config/config.local.php';
-    if (is_array($localConfig)) {
-        $config = array_replace_recursive($config, $localConfig);
-    }
-}
-$config = lock_parking_camera_config($config);
+require_once __DIR__ . '/../config/database.php';
+$config = get_config();
 require_once __DIR__ . '/../includes/plate_helper.php';
 
-$apiKey    = $config['alpr']['api_key'] ?? '';
-$apiUrl    = 'http://127.0.0.1/parking/api/gate/plate-detected.php';
-$healthUrl = 'http://127.0.0.1/parking/api/health.php';
+$apiKey          = (string)($config['alpr']['api_key'] ?? '');
+$apiUrl          = 'http://127.0.0.1/parking/api/gate/plate-detected.php';
+$healthUrl       = 'http://127.0.0.1/parking/api/health.php';
+$debounceSeconds = max(1, (int)($config['alpr']['debounce_seconds'] ?? 8));
 
 // Target Cameras Configuration (Locked to Mall Network: Cameras on 192.168.1.230/210, NVR on 192.168.1.3)
-$nvrIp = $config['alpr']['nvr']['ip'] ?? '192.168.1.3';
+$nvrIp = (string)($config['alpr']['nvr']['ip'] ?? '192.168.1.3');
 
 $cameras = [
     'entrance' => [
         'name'      => 'Entrance ANPR Camera',
-        'ip'        => $config['alpr']['entrance']['ip'] ?? '192.168.1.230',
-        'user'      => $config['alpr']['entrance']['username'] ?? 'admin',
-        'pass'      => $config['alpr']['entrance']['password'] ?? '',
-        'stream'    => "http://" . ($config['alpr']['entrance']['ip'] ?? '192.168.1.230') . "/cgi-bin/eventManager.cgi?action=attach&codes=[Traffic,TrafficTollGate,PlateDetection,All]",
-        'snap'      => [
-            "http://" . ($config['alpr']['entrance']['ip'] ?? '192.168.1.230') . "/cgi-bin/snapshot.cgi?channel=1",
-            "https://{$nvrIp}/cgi-bin/snapshot.cgi?channel=1",
-            "http://{$nvrIp}/cgi-bin/snapshot.cgi?channel=1",
-        ],
+        'ip'        => (string)($config['alpr']['entrance']['ip'] ?? '192.168.1.230'),
+        'user'      => (string)($config['alpr']['entrance']['username'] ?? 'admin'),
+        'pass'      => (string)($config['alpr']['entrance']['password'] ?? ''),
+        'stream'    => (static function (string $url): string {
+            return str_contains($url, 'heartbeat=') ? $url : $url . (str_contains($url, '?') ? '&' : '?') . 'heartbeat=5';
+        })((string)($config['alpr']['entrance']['event_url'] ?? 'http://192.168.1.230/cgi-bin/eventManager.cgi?action=attach&codes=[Traffic,TrafficTollGate,PlateDetection,All]')),
         'last_seen' => 0,
         'status'    => 'CONNECTING',
     ],
     'exit' => [
         'name'      => 'Exit ANPR Camera',
-        'ip'        => $config['alpr']['exit']['ip'] ?? '192.168.1.210',
-        'user'      => $config['alpr']['exit']['username'] ?? 'admin',
-        'pass'      => $config['alpr']['exit']['password'] ?? '',
-        'stream'    => "http://" . ($config['alpr']['exit']['ip'] ?? '192.168.1.210') . "/cgi-bin/eventManager.cgi?action=attach&codes=[Traffic,TrafficTollGate,PlateDetection,All]",
-        'snap'      => [
-            "http://" . ($config['alpr']['exit']['ip'] ?? '192.168.1.210') . "/cgi-bin/snapshot.cgi?channel=1",
-            "https://{$nvrIp}/cgi-bin/snapshot.cgi?channel=2",
-            "http://{$nvrIp}/cgi-bin/snapshot.cgi?channel=2",
-        ],
+        'ip'        => (string)($config['alpr']['exit']['ip'] ?? '192.168.1.210'),
+        'user'      => (string)($config['alpr']['exit']['username'] ?? 'admin'),
+        'pass'      => (string)($config['alpr']['exit']['password'] ?? ''),
+        'stream'    => (static function (string $url): string {
+            return str_contains($url, 'heartbeat=') ? $url : $url . (str_contains($url, '?') ? '&' : '?') . 'heartbeat=5';
+        })((string)($config['alpr']['exit']['event_url'] ?? 'http://192.168.1.210/cgi-bin/eventManager.cgi?action=attach&codes=[Traffic,TrafficTollGate,PlateDetection,All]')),
         'last_seen' => 0,
         'status'    => 'CONNECTING',
     ],
@@ -69,10 +57,9 @@ $cameras = [
 
 echo "====================================================================\n";
 echo " Mombasa Mall ANPR Worker - Dahua Dual-Camera Real-Time Engine\n";
-echo " Entrance Camera: http://{$cameras['entrance']['ip']} (NVR Ch 1: http://{$nvrIp})\n";
-echo " Exit Camera:     http://{$cameras['exit']['ip']} (NVR Ch 2: http://{$nvrIp})\n";
+echo " Entrance Camera: http://{$cameras['entrance']['ip']} (NVR Ch 1: {$nvrIp})\n";
+echo " Exit Camera:     http://{$cameras['exit']['ip']} (NVR Ch 2: {$nvrIp})\n";
 echo " API Receiver:    {$apiUrl}\n";
-echo " Credentials:     Locked (admin / )\n";
 echo "====================================================================\n\n";
 
 $debounceCache = []; // [plate_camera => timestamp]
@@ -84,32 +71,35 @@ function log_msg(string $msg): void {
     echo $line . "\n";
 
     $logFile = __DIR__ . '/../storage/logs/dahua-anpr-worker.log';
-    if (file_put_contents($logFile, $line . PHP_EOL, FILE_APPEND | LOCK_EX) === false) {
+    $logDir = dirname($logFile);
+    if (!is_dir($logDir)) {
+        @mkdir($logDir, 0777, true);
+    }
+    if (@file_put_contents($logFile, $line . PHP_EOL, FILE_APPEND | LOCK_EX) === false) {
         error_log('Unable to write Dahua ANPR worker log: ' . $logFile);
     }
 }
 
-function grab_snapshot_base64(array|string $snapUrls, string $user, string $pass): ?string {
-    $urls = is_array($snapUrls) ? $snapUrls : [$snapUrls];
-    foreach ($urls as $snapUrl) {
-        $ch = curl_init($snapUrl);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST | CURLAUTH_BASIC);
-        curl_setopt($ch, CURLOPT_USERPWD, "{$user}:{$pass}");
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 2);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 3);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-        $data = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($code === 200 && !empty($data) && strlen($data) > 1000) {
-            return base64_encode($data);
-        }
+function grab_snapshot_base64(array $config, string $camera): ?string {
+    $snap = parking_camera_fetch_snapshot($config, $camera);
+    if ($snap['ok'] && is_string($snap['binary']) && $snap['binary'] !== '') {
+        return base64_encode($snap['binary']);
     }
     return null;
+}
+
+function is_debounced_plate(string $camera, string $cleanPlate, int $debounceSeconds): bool {
+    global $debounceCache;
+
+    $now = time();
+    foreach ($debounceCache as $key => $ts) {
+        if (($now - $ts) >= $debounceSeconds) {
+            unset($debounceCache[$key]);
+        }
+    }
+
+    $cacheKey = "{$camera}_{$cleanPlate}";
+    return isset($debounceCache[$cacheKey]) && ($now - $debounceCache[$cacheKey]) < $debounceSeconds;
 }
 
 function dispatch_plate_to_api(
@@ -118,20 +108,17 @@ function dispatch_plate_to_api(
     string $camera,
     string $plate,
     float $confidence,
-    ?string $imageBase64
+    ?string $imageBase64,
+    int $debounceSeconds = 8
 ): bool {
     global $debounceCache;
 
     $clean = strtoupper(preg_replace('/[^A-Z0-9]/', '', $plate));
-    $now = time();
-    $cacheKey = "{$camera}_{$clean}";
-
-    // 10 second debounce per plate per camera
-    if (isset($debounceCache[$cacheKey]) && ($now - $debounceCache[$cacheKey]) < 10) {
+    if (is_debounced_plate($camera, $clean, $debounceSeconds)) {
         log_msg("[{$camera}] Debouncing repeat plate: {$clean}");
         return false;
     }
-    $debounceCache[$cacheKey] = $now;
+    $debounceCache["{$camera}_{$clean}"] = time();
 
     log_msg(">>> [{$camera}] DISPATCHING DETECTED PLATE: {$clean} (Confidence: " . round($confidence * 100) . "%)");
 
@@ -201,14 +188,14 @@ function send_system_heartbeat(string $healthUrl, string $apiKey, array &$camera
 $mh = curl_multi_init();
 $handles = []; // [camKey => [ch, buffer, retry_at]]
 
-function init_camera_stream(string $camKey, array &$camConfig, string $apiUrl, string $apiKey): array {
+function init_camera_stream(string $camKey, array &$camConfig, array $config, string $apiUrl, string $apiKey, int $debounceSeconds): array {
     log_msg("Connecting stream for [{$camKey}] -> {$camConfig['stream']} ...");
 
     $buffer = '';
     $camConfig['last_seen'] = time();
     $camConfig['status'] = 'CONNECTING';
     $ch = curl_init($camConfig['stream']);
-    curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
+    curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST | CURLAUTH_BASIC);
     curl_setopt($ch, CURLOPT_USERPWD, "{$camConfig['user']}:{$camConfig['pass']}");
     curl_setopt($ch, CURLOPT_TIMEOUT, 0); // Continuous stream
     curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
@@ -216,7 +203,7 @@ function init_camera_stream(string $camKey, array &$camConfig, string $apiUrl, s
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
 
     curl_setopt($ch, CURLOPT_WRITEFUNCTION, function($ch, $chunk) use (
-        &$buffer, &$camConfig, $camKey, $apiUrl, $apiKey
+        &$buffer, &$camConfig, $camKey, $config, $apiUrl, $apiKey, $debounceSeconds
     ) {
         $buffer .= $chunk;
         $camConfig['last_seen'] = time();
@@ -256,10 +243,19 @@ function init_camera_stream(string $camKey, array &$camConfig, string $apiUrl, s
                         $matchedPlate = $jsonObj['TrafficCar']['PlateNumber']
                             ?? $jsonObj['PlateNumber']
                             ?? $jsonObj['Plate']['PlateNumber']
+                            ?? $jsonObj['Events'][0]['Data']['PlateNumber']
+                            ?? $jsonObj['Events'][0]['Data']['Plate']
                             ?? null;
                         $vehicleType = strtolower((string)($jsonObj['TrafficCar']['VehicleType'] ?? $jsonObj['TrafficCar']['ObjectType'] ?? ''));
-                        if (isset($jsonObj['TrafficCar']['Confidence'])) {
-                            $currentConf = ((float)$jsonObj['TrafficCar']['Confidence']) / 100.0;
+                        $rawConf = $jsonObj['TrafficCar']['Confidence']
+                            ?? $jsonObj['Confidence']
+                            ?? $jsonObj['Events'][0]['Data']['Confidence']
+                            ?? null;
+                        if ($rawConf !== null) {
+                            $currentConf = (float)$rawConf;
+                            if ($currentConf > 1.0) {
+                                $currentConf /= 100.0;
+                            }
                         }
                     }
                 }
@@ -282,11 +278,15 @@ function init_camera_stream(string $camKey, array &$camConfig, string $apiUrl, s
                     // Strictly validate: Cars & TukTuks starting with K, G, or County Gov
                     if (PlateHelper::validate($cleanPlate)) {
                         $formattedPlate = PlateHelper::format($cleanPlate);
+                        if (is_debounced_plate($camKey, $cleanPlate, $debounceSeconds)) {
+                            log_msg("[{$camKey}] Debouncing repeat plate: {$cleanPlate}");
+                            continue;
+                        }
                         log_msg("[{$camKey}] ACCEPTED PLATE: {$formattedPlate} [{$cleanPlate}] (Confidence: " . round($currentConf * 100) . "%)");
 
-                        // Grab live high-res snapshot
-                        $snapB64 = grab_snapshot_base64($camConfig['snap'], $camConfig['user'], $camConfig['pass']);
-                        dispatch_plate_to_api($apiUrl, $apiKey, $camKey, $cleanPlate, $currentConf, $snapB64);
+                        // Grab live high-res snapshot only after passing debounce so rapid repeat frames do not stall either stream
+                        $snapB64 = grab_snapshot_base64($config, $camKey);
+                        dispatch_plate_to_api($apiUrl, $apiKey, $camKey, $cleanPlate, $currentConf, $snapB64, $debounceSeconds);
                     } else {
                         log_msg("[{$camKey}] Filtered out non-qualifying plate '{$matchedPlate}' (Cars and TukTuks only: starting with K, G, or County format).");
                     }
@@ -311,7 +311,7 @@ function init_camera_stream(string $camKey, array &$camConfig, string $apiUrl, s
 
 // Attach both cameras
 foreach ($cameras as $camKey => &$camConfig) {
-    $handles[$camKey] = init_camera_stream($camKey, $camConfig, $apiUrl, $apiKey);
+    $handles[$camKey] = init_camera_stream($camKey, $camConfig, $config, $apiUrl, $apiKey, $debounceSeconds);
     curl_multi_add_handle($mh, $handles[$camKey]['ch']);
 }
 unset($camConfig);
@@ -373,7 +373,7 @@ while (true) {
     // Handle reconnections
     foreach ($handles as $camKey => $data) {
         if ($data['ch'] === null && time() >= $data['retry_at']) {
-            $handles[$camKey] = init_camera_stream($camKey, $cameras[$camKey], $apiUrl, $apiKey);
+            $handles[$camKey] = init_camera_stream($camKey, $cameras[$camKey], $config, $apiUrl, $apiKey, $debounceSeconds);
             curl_multi_add_handle($mh, $handles[$camKey]['ch']);
             $cameras[$camKey]['status'] = 'CONNECTING';
         }

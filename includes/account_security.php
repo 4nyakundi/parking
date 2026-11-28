@@ -61,7 +61,8 @@ function security_ensure_google_column(PDO $db, string $context): bool
     try {
         $hasCol = (bool)$db->query("SHOW COLUMNS FROM {$table} LIKE 'google_email'")->fetch();
         if (!$hasCol) {
-            $db->exec("ALTER TABLE {$table} ADD COLUMN `google_email` VARCHAR(150) NULL DEFAULT NULL AFTER `phone`");
+            $after = $context === 'cloud' ? 'role' : 'phone';
+            $db->exec("ALTER TABLE {$table} ADD COLUMN `google_email` VARCHAR(150) NULL DEFAULT NULL AFTER `{$after}`");
             $hasCol = true;
         }
         return $checked[$table] = $hasCol;

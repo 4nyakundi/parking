@@ -1,7 +1,8 @@
 <?php
 /**
  * Mombasa Mall Basement Parking - Cloud Synchronization Service
- * Mirrors parking sessions and registered vehicle profiles in bounded batches.
+ * Mirrors parking sessions, vehicle profiles, hardware telemetry, and entrance plates
+ * from the Edge mother machine to the live domain, and pulls back QR driver check-ins.
  */
 
 declare(strict_types=1);
@@ -27,7 +28,7 @@ class CloudSyncService
                 return false;
             }
 
-            return self::transmitRecords([$session], []);
+            return self::transmitRecords([$session], [], [], [], false);
         } catch (Throwable $e) {
             error_log('CloudSyncService::syncSession Error: ' . $e->getMessage());
             return false;
@@ -41,7 +42,7 @@ class CloudSyncService
         }
 
         try {
-            $config = require __DIR__ . '/../config/config.php';
+            $config = get_config();
             if (empty($config['cloud_sync']['enabled'])) {
                 return ['ok' => false, 'error' => 'Cloud synchronization is disabled in the local configuration.'];
             }
@@ -50,9 +51,11 @@ class CloudSyncService
             self::ensureStateTable($db);
 
             $sessionLimit = (int)ceil($limit / 2);
-            $sessionBackfill = self::getState($db, 'parking_session_backfill_complete', '0') !== '1';
-            $sessionCursor = null;
-            if ($sessionBackfill) {
+            // Always prioritize live ACTIVE and newest unsynced sessions first so the live domain reflects current traffic immediately
+            $sessions = self::fetchPendingSessions($db, $sessionLimit);
+            $sessionBackfill = false;
+            if (!$sessions && self::getState($db, 'parking_session_backfill_complete', '0') !== '1') {
+                $sessionBackfill = true;
                 $sessionCursor = (int)self::getState($db, 'parking_session_cursor', '0');
                 $sessions = self::fetchSessionBatch($db, $sessionCursor, $sessionLimit);
                 if (!$sessions) {
@@ -60,23 +63,15 @@ class CloudSyncService
                     $sessionBackfill = false;
                 }
             }
-            if (!$sessionBackfill) {
-                $sessions = self::fetchPendingSessions($db, $sessionLimit);
-            }
 
             $vehicleLimit = max(0, $limit - count($sessions));
             $vehicles = $vehicleLimit > 0 ? self::nextVehicleBatch($db, $vehicleLimit) : [];
-            if (!$sessions && !$vehicles) {
-                return [
-                    'ok' => true,
-                    'synced' => 0,
-                    'session_count' => 0,
-                    'vehicle_count' => 0,
-                    'message' => 'No unsynced sessions or vehicle profiles were found in this segment.',
-                ];
-            }
+            $deviceHealth = self::fetchDeviceHealth($db);
+            $alprDetections = self::fetchRecentEntrancePlates($db);
 
-            if (!self::transmitRecords($sessions, $vehicles)) {
+            $pulledRequests = 0;
+            $ok = self::transmitRecords($sessions, $vehicles, $deviceHealth, $alprDetections, true, $pulledRequests);
+            if (!$ok) {
                 return ['ok' => false, 'error' => 'Failed to synchronize the segment to Cloud Mirror. Local records remain unchanged.'];
             }
 
@@ -89,11 +84,26 @@ class CloudSyncService
 
             $sessionCount = count($sessions);
             $vehicleCount = count($vehicles);
+            if ($sessionCount === 0 && $vehicleCount === 0) {
+                $msg = $pulledRequests > 0
+                    ? "Heartbeat synced; pulled {$pulledRequests} new mobile QR driver check-in(s) from domain."
+                    : 'No unsynced sessions or vehicle profiles; heartbeat and telemetry updated.';
+                return [
+                    'ok' => true,
+                    'synced' => 0,
+                    'session_count' => 0,
+                    'vehicle_count' => 0,
+                    'pulled_requests' => $pulledRequests,
+                    'message' => $msg,
+                ];
+            }
+
             return [
                 'ok' => true,
                 'synced' => $sessionCount + $vehicleCount,
                 'session_count' => $sessionCount,
                 'vehicle_count' => $vehicleCount,
+                'pulled_requests' => $pulledRequests,
                 'message' => "Synchronized {$sessionCount} session(s) and {$vehicleCount} vehicle profile(s) to Cloud Mirror.",
             ];
         } catch (Throwable $e) {
@@ -200,7 +210,7 @@ class CloudSyncService
                    entry_time, exit_time, status, duration_minutes, entry_method, exit_method, notes
             FROM parking_sessions
             WHERE synced_to_cloud = 0
-            ORDER BY id ASC
+            ORDER BY CASE WHEN status = "ACTIVE" THEN 0 ELSE 1 END, id DESC
             LIMIT :limit
         ');
         $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
@@ -208,14 +218,107 @@ class CloudSyncService
         return $stmt->fetchAll();
     }
 
-    private static function transmitRecords(array $sessions, array $vehicles): bool
+    private static function fetchDeviceHealth(PDO $db): array
     {
-        if (!$sessions && !$vehicles) {
+        try {
+            return $db->query('SELECT device, status, last_checked_at, message FROM device_health')->fetchAll();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    private static function fetchRecentEntrancePlates(PDO $db): array
+    {
+        try {
+            return $db->query('
+                SELECT plate_raw, plate_clean, confidence, created_at
+                FROM alpr_detections
+                WHERE camera = "entrance"
+                  AND created_at > DATE_SUB(NOW(), INTERVAL 10 MINUTE)
+                ORDER BY id DESC
+                LIMIT 15
+            ')->fetchAll();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    private static function ingestPulledDriverRequests(PDO $db, array $requests): int
+    {
+        if (!$requests) return 0;
+        $imported = 0;
+        $checkActive = $db->prepare('SELECT 1 FROM parking_sessions WHERE plate_number = ? AND status = "ACTIVE" LIMIT 1');
+        $checkRecent = $db->prepare('
+            SELECT 1 FROM visitors
+            WHERE plate_number = ? AND driver_phone = ?
+              AND created_at > DATE_SUB(NOW(), INTERVAL 60 MINUTE)
+            LIMIT 1
+        ');
+        $insert = $db->prepare('
+            INSERT INTO visitors (plate_number, driver_name, driver_phone, destination, source, status, alpr_verified, created_at)
+            VALUES (?, ?, ?, ?, "self_signin", "PENDING", 0, ?)
+        ');
+
+        if (is_file(__DIR__ . '/events.php')) {
+            require_once __DIR__ . '/events.php';
+        }
+        if (is_file(__DIR__ . '/plate_helper.php')) {
+            require_once __DIR__ . '/plate_helper.php';
+        }
+
+        foreach ($requests as $req) {
+            if (!is_array($req) || empty($req['plate_number']) || empty($req['driver_name'])) continue;
+            $plate = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string)$req['plate_number']));
+            $phone = (string)($req['driver_phone'] ?? '');
+            if ($plate === '') continue;
+
+            $checkActive->execute([$plate]);
+            if ($checkActive->fetchColumn()) continue;
+
+            $checkRecent->execute([$plate, $phone]);
+            if ($checkRecent->fetchColumn()) continue;
+
+            $createdAt = !empty($req['created_at']) ? (string)$req['created_at'] : date('Y-m-d H:i:s');
+            $insert->execute([
+                $plate,
+                mb_substr((string)$req['driver_name'], 0, 100),
+                mb_substr($phone, 0, 20),
+                mb_substr((string)($req['destination'] ?? 'Mombasa Mall'), 0, 100),
+                $createdAt,
+            ]);
+            $newId = (int)$db->lastInsertId();
+            $imported++;
+
+            if (function_exists('fire_event')) {
+                fire_event('new_request', [
+                    'request_id'      => $newId,
+                    'plate_number'    => $plate,
+                    'formatted_plate' => class_exists('PlateHelper') ? PlateHelper::format($plate) : $plate,
+                    'driver_name'     => (string)$req['driver_name'],
+                    'driver_phone'    => $phone,
+                    'destination'     => (string)($req['destination'] ?? 'Mombasa Mall'),
+                    'source'          => 'self_signin',
+                    'created_at'      => date('H:i:s', strtotime($createdAt)),
+                ]);
+            }
+        }
+        return $imported;
+    }
+
+    private static function transmitRecords(
+        array $sessions,
+        array $vehicles,
+        array $deviceHealth = [],
+        array $alprDetections = [],
+        bool $heartbeat = false,
+        int &$pulledRequests = 0
+    ): bool {
+        if (!$sessions && !$vehicles && !$heartbeat) {
             return true;
         }
 
         $db = get_db();
-        $config = require __DIR__ . '/../config/config.php';
+        $config = get_config();
         $cloudCfg = $config['cloud_sync'] ?? [];
         if (empty($cloudCfg['enabled'])) {
             return false;
@@ -230,22 +333,26 @@ class CloudSyncService
         }
 
         $payload = [
-            'timestamp' => time(),
-            'edge_pc' => 'Mombasa-Mall-Edge-01',
-            'sessions' => $sessions,
-            'vehicles' => $vehicles,
+            'timestamp'       => time(),
+            'edge_pc'         => 'Mombasa-Mall-Edge-01',
+            'heartbeat'       => $heartbeat,
+            'sessions'        => $sessions,
+            'vehicles'        => $vehicles,
+            'device_health'   => $deviceHealth,
+            'alpr_detections' => $alprDetections,
         ];
         $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $signature = hash_hmac('sha256', $jsonPayload, $hmacSecret);
 
         $httpSuccess = false;
+        $responseData = null;
         if (function_exists('curl_init')) {
             $ch = curl_init($endpoint);
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
                 CURLOPT_POSTFIELDS => $jsonPayload,
                 CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => (int)($cloudCfg['timeout_seconds'] ?? 10),
+                CURLOPT_TIMEOUT => (int)($cloudCfg['timeout_seconds'] ?? 15),
                 CURLOPT_CONNECTTIMEOUT => 5,
                 CURLOPT_SSL_VERIFYPEER => true,
                 CURLOPT_HTTPHEADER => [
@@ -261,8 +368,8 @@ class CloudSyncService
 
             $responseData = is_string($response) ? json_decode($response, true) : null;
             $httpSuccess = $httpCode >= 200 && $httpCode < 300 && !empty($responseData['ok']);
-            if (!$httpSuccess && $curlError !== '') {
-                error_log('CloudSyncService HTTP transport error: ' . $curlError);
+            if (!$httpSuccess) {
+                error_log('CloudSyncService HTTP transport error (HTTP ' . $httpCode . '): ' . ($curlError !== '' ? $curlError : (string)($responseData['error'] ?? 'Unknown response')));
             }
         }
 
@@ -281,7 +388,11 @@ class CloudSyncService
                 ->execute($ids);
         }
 
-        self::recordHealth($db, 'Synchronized ' . count($sessions) . ' session(s) and ' . count($vehicles) . ' vehicle profile(s)');
+        if (is_array($responseData) && !empty($responseData['pending_driver_requests']) && is_array($responseData['pending_driver_requests'])) {
+            $pulledRequests = self::ingestPulledDriverRequests($db, $responseData['pending_driver_requests']);
+        }
+
+        self::recordHealth($db, 'Synchronized ' . count($sessions) . ' session(s), ' . count($vehicles) . ' vehicle(s), pulled ' . $pulledRequests . ' QR check-in(s)');
         return true;
     }
 
@@ -290,6 +401,11 @@ class CloudSyncService
         try {
             $cloudConfig = require __DIR__ . '/../cloud/config.cloud.php';
             $dbConfig = $cloudConfig['db'];
+            $localCfg = get_config()['db'];
+            // Do not silently loop back to localhost when HTTP cloud endpoint is configured for a remote host
+            if (($dbConfig['host'] ?? '') === ($localCfg['host'] ?? '') && ($dbConfig['dbname'] ?? '') === ($localCfg['dbname'] ?? '')) {
+                return false;
+            }
             $dsn = "mysql:host={$dbConfig['host']};port={$dbConfig['port']};dbname={$dbConfig['dbname']};charset=utf8mb4";
             $cloudDb = new PDO($dsn, $dbConfig['username'], $dbConfig['password'], [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
@@ -366,30 +482,28 @@ class CloudSyncService
     {
         return $pdo->prepare('
             INSERT INTO registered_vehicles (
-                id, plate_number, owner_name, phone, vehicle_type, category, notes, is_active,
+                plate_number, owner_name, phone, vehicle_type, category, notes, is_active,
                 visit_count, is_frequent, default_destination, last_visit_at, driver_name,
                 driver_phone, profile_archived, profile_reset_at, created_at
             ) VALUES (
-                :id, :plate, :owner, :phone, :type, :category, :notes, :active, :visits,
+                :plate, :owner, :phone, :type, :category, :notes, :active, :visits,
                 :frequent, :destination, :last_visit, :driver, :driver_phone, :archived,
                 :reset_at, :created_at
             )
             ON DUPLICATE KEY UPDATE
-                plate_number = VALUES(plate_number), owner_name = VALUES(owner_name),
+                owner_name = VALUES(owner_name),
                 phone = VALUES(phone), vehicle_type = VALUES(vehicle_type),
                 category = VALUES(category), notes = VALUES(notes), is_active = VALUES(is_active),
                 visit_count = VALUES(visit_count), is_frequent = VALUES(is_frequent),
                 default_destination = VALUES(default_destination), last_visit_at = VALUES(last_visit_at),
                 driver_name = VALUES(driver_name), driver_phone = VALUES(driver_phone),
-                profile_archived = VALUES(profile_archived), profile_reset_at = VALUES(profile_reset_at),
-                created_at = VALUES(created_at)
+                profile_archived = VALUES(profile_archived), profile_reset_at = VALUES(profile_reset_at)
         ');
     }
 
     private static function executeVehicleUpsert(PDOStatement $stmt, array $vehicle): void
     {
         $stmt->execute([
-            ':id' => $vehicle['id'],
             ':plate' => $vehicle['plate_number'],
             ':owner' => $vehicle['owner_name'] ?? null,
             ':phone' => $vehicle['phone'] ?? null,

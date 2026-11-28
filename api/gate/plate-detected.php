@@ -1,8 +1,8 @@
 <?php
 /**
  * Mombasa Mall Basement Parking - ALPR Ingestion & Dahua NVR Endpoint
- * Authenticated via X-API-Key from Python ALPR Worker, or direct Dahua NVR Push (192.168.0.3).
- * Matches entrance requests or exit candidates in real-time.
+ * Authenticated via X-API-Key from Python ALPR Worker or Dahua ANPR Worker.
+ * Aligns entrance and exit camera intake, restriction checks, snapshots, and events.
  */
 
 declare(strict_types=1);
@@ -14,8 +14,10 @@ require_once __DIR__ . '/../../includes/plate_helper.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 require_once __DIR__ . '/../../includes/events.php';
 require_once __DIR__ . '/../../includes/databank.php';
-require_once __DIR__.'/../../includes/vehicle_restrictions.php';
-require_once __DIR__.'/../../includes/security.php';
+require_once __DIR__ . '/../../includes/cloud_sync_service.php';
+require_once __DIR__ . '/../../includes/vehicle_restrictions.php';
+require_once __DIR__ . '/../../includes/security.php';
+require_once __DIR__ . '/../../includes/gate_camera_service.php';
 
 $config = get_config();
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
@@ -40,49 +42,49 @@ if (!security_machine_key_valid($config, $providedKey)) {
     exit;
 }
 
-// Extract camera channel (Channel 1 = Entrance, Channel 2 = Exit)
-$camera = 'entrance';
-if (isset($jsonInput['channel'])) {
-    $camera = ((int)$jsonInput['channel'] === 2) ? 'exit' : 'entrance';
-} elseif (isset($jsonInput['Events'][0]['Index'])) {
-    $camera = ((int)$jsonInput['Events'][0]['Index'] === 1) ? 'exit' : 'entrance';
-} elseif (isset($jsonInput['camera'])) {
-    $camera = strtolower(trim((string)$jsonInput['camera'])) === 'exit' ? 'exit' : 'entrance';
-} elseif (isset($_POST['camera'])) {
-    $camera = strtolower(trim((string)$_POST['camera'])) === 'exit' ? 'exit' : 'entrance';
+// Require a recognized, unambiguous camera role before processing any detection.
+$camera = parking_camera_role_from_payload($jsonInput, $_POST);
+if ($camera === null) {
+    http_response_code(422);
+    echo json_encode(['ok' => false, 'error' => 'Provide a valid, unambiguous camera role (entrance or exit).']);
+    exit;
 }
 
 // Extract raw plate from standard payload or native Dahua NVR payload
 $rawPlate = trim((string)(
-    $jsonInput['plate'] 
-    ?? $jsonInput['PlateNumber'] 
-    ?? $jsonInput['Events'][0]['Data']['PlateNumber'] 
-    ?? $jsonInput['Events'][0]['Data']['Plate'] 
-    ?? $_POST['plate'] 
-    ?? $_POST['PlateNumber'] 
+    $jsonInput['plate']
+    ?? $jsonInput['PlateNumber']
+    ?? $jsonInput['Events'][0]['Data']['PlateNumber']
+    ?? $jsonInput['Events'][0]['Data']['Plate']
+    ?? $_POST['plate']
+    ?? $_POST['PlateNumber']
     ?? ''
 ));
 
 // Extract confidence
-$rawConf = $jsonInput['confidence'] 
-    ?? $jsonInput['Events'][0]['Data']['Confidence'] 
-    ?? $_POST['confidence'] 
+$rawConf = $jsonInput['confidence']
+    ?? $jsonInput['Events'][0]['Data']['Confidence']
+    ?? $_POST['confidence']
     ?? 0.95;
 $confidence = (float)$rawConf;
-if ($confidence > 1.0) $confidence = $confidence / 100.0;
+if ($confidence > 1.0) {
+    $confidence /= 100.0;
+}
 
 $imageBase64 = $jsonInput['image_base64'] ?? $_POST['image_base64'] ?? null;
 
-if (!in_array($camera, ['entrance', 'exit'], true) || empty($rawPlate)) {
-    echo json_encode(['ok' => false, 'error' => 'Missing camera ("entrance" or "exit") or plate value.']);
+if ($rawPlate === '') {
+    http_response_code(422);
+    echo json_encode(['ok' => false, 'error' => 'Missing vehicle plate value.']);
     exit;
 }
 
-$cleanPlate   = PlateHelper::clean($rawPlate);
+$cleanPlate = PlateHelper::clean($rawPlate);
 if (!PlateHelper::validate($cleanPlate)) {
+    http_response_code(422);
     echo json_encode([
         'ok'    => false,
-        'error' => "Plate '{$rawPlate}' does not match allowed vehicle plate format."
+        'error' => "Plate '{$rawPlate}' does not match allowed vehicle plate format.",
     ]);
     exit;
 }
@@ -90,65 +92,59 @@ $displayPlate = PlateHelper::format($cleanPlate);
 
 // Snapshot storage path: storage/snapshots/YYYY/MM/DD/
 $relSnapshotPath = null;
-$dateFolder = date('Y/m/d');
-$fullDir = __DIR__ . '/../../storage/snapshots/' . $dateFolder;
-
-// 1. Handle Multipart File upload from Dahua NVR
 if (!empty($_FILES['image']['tmp_name']) && is_uploaded_file($_FILES['image']['tmp_name'])) {
-    if (!is_dir($fullDir)) mkdir($fullDir, 0777, true);
-    $fileName = sprintf('cam_%s_%s_%s.jpg', $camera, $cleanPlate, date('His'));
-    $filePath = $fullDir . '/' . $fileName;
-    if (move_uploaded_file($_FILES['image']['tmp_name'], $filePath)) {
-        $relSnapshotPath = 'storage/snapshots/' . $dateFolder . '/' . $fileName;
+    $binaryData = @file_get_contents($_FILES['image']['tmp_name']);
+    if (is_string($binaryData) && $binaryData !== '') {
+        $relSnapshotPath = parking_camera_save_snapshot($config, $camera, $cleanPlate, $binaryData, 'cam');
     }
-}
-// 2. Handle Base64 image
-elseif (!empty($imageBase64)) {
-    if (!is_dir($fullDir)) mkdir($fullDir, 0777, true);
-    $fileName = sprintf('cam_%s_%s_%s.jpg', $camera, $cleanPlate, date('His'));
-    $filePath = $fullDir . '/' . $fileName;
-
-    $binaryData = base64_decode(preg_replace('#^data:image/\w+;base64,#i', '', $imageBase64));
-    if ($binaryData !== false) {
-        file_put_contents($filePath, $binaryData);
-        $relSnapshotPath = 'storage/snapshots/' . $dateFolder . '/' . $fileName;
+} elseif (!empty($imageBase64)) {
+    $binaryData = base64_decode(preg_replace('#^data:image/\w+;base64,#i', '', (string)$imageBase64));
+    if (is_string($binaryData) && $binaryData !== '') {
+        $relSnapshotPath = parking_camera_save_snapshot($config, $camera, $cleanPlate, $binaryData, 'cam');
     }
 }
 
 try {
     $db = get_db();
 
-    // Update camera device health in database
-    $camDeviceKey = ($camera === 'exit') ? 'exit_cam' : 'entrance_cam';
-    try {
-        $db->prepare('
-            INSERT INTO device_health (device, status, last_checked_at, message)
-            VALUES (:device, "OK", NOW(), :msg)
-            ON DUPLICATE KEY UPDATE status = "OK", last_checked_at = NOW(), message = VALUES(message)
-        ')->execute([
-            ':device' => $camDeviceKey,
-            ':msg'    => "Dahua " . ucfirst($camera) . " Camera (" . ($camera === 'exit' ? '192.168.1.210' : '192.168.1.230') . ") active detection",
-        ]);
-    } catch (Throwable) {}
+    // Update camera device health symmetrically using locked camera IP
+    $camIp = (string)($config['alpr'][$camera]['ip'] ?? ($camera === 'exit' ? '192.168.1.210' : '192.168.1.230'));
+    gate_camera_record_health($db, $camera, 'OK', 'Dahua ' . ucfirst($camera) . " Camera ({$camIp}) active detection");
 
     $matchedRequestId = null;
     $matchedSessionId = null;
+    $cloudSyncSessionId = null;
+    $outcome = '';
 
     $db->beginTransaction();
-    $restrictionSession=$db->prepare("SELECT id,ticket_id,driver_name,entry_time FROM parking_sessions WHERE plate_number=? AND status='ACTIVE' ORDER BY id DESC LIMIT 1 FOR UPDATE");
-    $restrictionSession->execute([$cleanPlate]);$heldVisit=$restrictionSession->fetch();
-    $policy=vehicle_exit_policy($db,$cleanPlate,(int)($heldVisit['id']??0),true);
-    if ($camera==='exit' && $policy['requires_supervisor']) {
+    $restrictionSession = $db->prepare("SELECT id, ticket_id, driver_name, driver_phone, destination, entry_time, entry_snapshot, exit_snapshot FROM parking_sessions WHERE plate_number = ? AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1 FOR UPDATE");
+    $restrictionSession->execute([$cleanPlate]);
+    $heldVisit = $restrictionSession->fetch();
+    $policy = vehicle_exit_policy($db, $cleanPlate, (int)($heldVisit['id'] ?? 0), true);
+
+    if ($camera === 'exit' && $policy['requires_supervisor']) {
         // Detection is evidence of approach, not authorization to complete a restricted exit.
-        $matchedSessionId=$heldVisit?(int)$heldVisit['id']:null;
-        fire_event('exit_candidate',array_merge($policy,['session_id'=>$matchedSessionId??0,'plate_number'=>$cleanPlate,'formatted_plate'=>$displayPlate,'ticket_id'=>$heldVisit['ticket_id']??'','driver_name'=>$heldVisit['driver_name']??'Details not collected','entry_time'=>$heldVisit['entry_time']??null,'time'=>date('H:i:s')]));
+        if ($heldVisit) {
+            $matchedSessionId = (int)$heldVisit['id'];
+            if ($relSnapshotPath) {
+                $db->prepare('UPDATE parking_sessions SET exit_snapshot = ? WHERE id = ?')->execute([$relSnapshotPath, $matchedSessionId]);
+            }
+            $extStmt = $db->prepare('SELECT approved_until FROM parking_extensions WHERE session_id = ?');
+            $extStmt->execute([$matchedSessionId]);
+            $heldVisit['approved_until'] = $extStmt->fetchColumn() ?: null;
+            $candidatePayload = gate_camera_exit_candidate_payload($db, $heldVisit, $cleanPlate, $relSnapshotPath, $policy);
+        } else {
+            $candidatePayload = gate_camera_exit_candidate_payload($db, [], $cleanPlate, $relSnapshotPath, $policy);
+        }
+        fire_event('exit_candidate', $candidatePayload);
+        $outcome = 'exit_restricted';
     } elseif ($camera === 'entrance') {
         // Find newest PENDING request matching this plate
         $reqStmt = $db->prepare('
-            SELECT id, driver_name, driver_phone, destination, created_at 
-            FROM visitors 
+            SELECT id, driver_name, driver_phone, destination, created_at
+            FROM visitors
             WHERE plate_number = :plate AND status = "PENDING"
-            ORDER BY id DESC 
+            ORDER BY id DESC
             LIMIT 1
         ');
         $reqStmt->execute([':plate' => $cleanPlate]);
@@ -158,7 +154,6 @@ try {
             $matchedRequestId = (int)$pendingReq['id'];
             $db->prepare('UPDATE visitors SET alpr_verified = 1 WHERE id = ?')->execute([$matchedRequestId]);
 
-            // Fire event that pending request was verified by camera
             fire_event('plate_verified_entrance', [
                 'request_id'         => $matchedRequestId,
                 'plate_number'       => $cleanPlate,
@@ -172,264 +167,304 @@ try {
                 'entry_time_display' => date('h:i A', strtotime($pendingReq['created_at'])),
                 'vehicle_type'       => PlateHelper::detectType($cleanPlate),
             ]);
+            fire_event('alpr_banner_entrance', [
+                'camera'             => 'entrance',
+                'plate_number'       => $cleanPlate,
+                'formatted_plate'    => $displayPlate,
+                'confidence'         => $confidence,
+                'snapshot_url'       => $relSnapshotPath,
+                'time'               => date('H:i:s'),
+                'entry_time_display' => date('h:i A', strtotime($pendingReq['created_at'])),
+                'request_id'         => $matchedRequestId,
+            ]);
+            $outcome = 'pending_verified';
+        } elseif ($heldVisit) {
+            // Vehicle is already parked inside
+            $matchedSessionId = (int)$heldVisit['id'];
+            fire_event('alpr_banner_entrance', [
+                'camera'             => 'entrance',
+                'plate_number'       => $cleanPlate,
+                'formatted_plate'    => $displayPlate,
+                'confidence'         => $confidence,
+                'snapshot_url'       => $relSnapshotPath,
+                'time'               => date('H:i:s'),
+                'entry_time_display' => date('h:i A', strtotime($heldVisit['entry_time'])),
+                'is_duplicate'       => true,
+                'ticket_id'          => $heldVisit['ticket_id'],
+            ]);
+            $outcome = 'duplicate_inside';
         } else {
-            // Check if vehicle is already actively inside
-            $actStmt = $db->prepare('SELECT id, ticket_id, entry_time FROM parking_sessions WHERE plate_number = :plate AND status = "ACTIVE" LIMIT 1');
-            $actStmt->execute([':plate' => $cleanPlate]);
-            $activeInside = $actStmt->fetch();
+            // Check Vehicle Data Bank for Frequent Client profile & registration
+            $bankProfile = DataBank::lookup($cleanPlate);
 
-            if ($activeInside) {
-                // Vehicle is already parked inside
-                fire_event('alpr_banner_entrance', [
-                    'camera'             => 'entrance',
-                    'plate_number'       => $cleanPlate,
-                    'formatted_plate'    => $displayPlate,
-                    'confidence'         => $confidence,
-                    'snapshot_url'       => $relSnapshotPath,
-                    'time'               => date('H:i:s'),
-                    'entry_time_display' => date('h:i A', strtotime($activeInside['entry_time'])),
-                    'is_duplicate'       => true,
-                    'ticket_id'          => $activeInside['ticket_id'],
-                ]);
-            } else {
-                // Check Vehicle Data Bank for Frequent Client profile & registration
-                $bankProfile = DataBank::lookup($cleanPlate);
+            $driverName = (!empty($bankProfile['driver_name']) && $bankProfile['driver_name'] !== 'Visitor')
+                ? $bankProfile['driver_name']
+                : 'Visitor';
+            $driverPhone = !empty($bankProfile['driver_phone']) ? $bankProfile['driver_phone'] : '';
+            $destination = !empty($bankProfile['default_destination']) ? $bankProfile['default_destination'] : 'G-01 Naivas Supermarket';
+            $isFrequent = !empty($bankProfile['is_frequent']);
+            $visitCount = (int)($bankProfile['visit_count'] ?? 0);
+            $category = $bankProfile['category'] ?? ($isFrequent ? 'frequent' : 'regular');
+            $categoryNotes = $bankProfile['notes'] ?? ($isFrequent ? "Frequent Client ({$visitCount} past visits)" : '');
 
-                $driverName = (!empty($bankProfile['driver_name']) && $bankProfile['driver_name'] !== 'Visitor') 
-                    ? $bankProfile['driver_name'] 
-                    : 'Visitor';
-                $driverPhone = !empty($bankProfile['driver_phone']) ? $bankProfile['driver_phone'] : '';
-                $destination = !empty($bankProfile['default_destination']) ? $bankProfile['default_destination'] : 'G-01 Naivas Supermarket';
-                $isFrequent = !empty($bankProfile['is_frequent']);
-                $visitCount = (int)($bankProfile['visit_count'] ?? 0);
-                $category = $bankProfile['category'] ?? ($isFrequent ? 'frequent' : 'regular');
-                $categoryNotes = $bankProfile['notes'] ?? ($isFrequent ? "Frequent Client ({$visitCount} past visits)" : '');
+            $nowTime = date('Y-m-d H:i:s');
+            $nowDisplay = date('h:i A');
 
-                $nowTime = date('Y-m-d H:i:s');
-                $nowDisplay = date('h:i A');
+            $insVis = $db->prepare('
+                INSERT INTO visitors (plate_number, driver_name, driver_phone, destination, source, status, alpr_verified, created_at)
+                VALUES (:plate, :driver, :phone, :dest, "alpr_camera", "PENDING", 1, :created_at)
+            ');
+            $insVis->execute([
+                ':plate'      => $cleanPlate,
+                ':driver'     => $driverName,
+                ':phone'      => $driverPhone,
+                ':dest'       => $destination,
+                ':created_at' => $nowTime,
+            ]);
+            $matchedRequestId = (int)$db->lastInsertId();
 
-                // Insert into visitors table as PENDING so it appears on Guard Dashboard immediately
-                $insVis = $db->prepare('
-                    INSERT INTO visitors (plate_number, driver_name, driver_phone, destination, source, status, alpr_verified, created_at)
-                    VALUES (:plate, :driver, :phone, :dest, "alpr_camera", "PENDING", 1, :created_at)
-                ');
-                $insVis->execute([
-                    ':plate'      => $cleanPlate,
-                    ':driver'     => $driverName,
-                    ':phone'      => $driverPhone,
-                    ':dest'       => $destination,
-                    ':created_at' => $nowTime,
-                ]);
-                $matchedRequestId = (int)$db->lastInsertId();
+            fire_event('new_request', [
+                'id'                 => $matchedRequestId,
+                'request_id'         => $matchedRequestId,
+                'plate_number'       => $cleanPlate,
+                'formatted_plate'    => $displayPlate,
+                'driver_name'        => $driverName,
+                'driver_phone'       => PhoneHelper::formatDisplay($driverPhone),
+                'destination'        => $destination,
+                'source'             => 'alpr_camera',
+                'alpr_verified'      => true,
+                'snapshot_url'       => $relSnapshotPath,
+                'created_at'         => $nowTime,
+                'entry_time'         => $nowTime,
+                'entry_time_display' => $nowDisplay,
+                'wait_seconds'       => 0,
+                'wait_text'          => 'Just now',
+                'category'           => $category,
+                'category_notes'     => $categoryNotes,
+                'vehicle_type'       => PlateHelper::detectType($cleanPlate),
+                'is_frequent'        => $isFrequent,
+                'visit_count'        => $visitCount,
+                'skip_details'       => $isFrequent,
+            ]);
 
-                // Fire new_request event so guard tablet chimes and displays the card with exact entry timestamp
-                fire_event('new_request', [
-                    'id'                 => $matchedRequestId,
-                    'request_id'         => $matchedRequestId,
-                    'plate_number'       => $cleanPlate,
-                    'formatted_plate'    => $displayPlate,
-                    'driver_name'        => $driverName,
-                    'driver_phone'       => PhoneHelper::formatDisplay($driverPhone),
-                    'destination'        => $destination,
-                    'source'             => 'alpr_camera',
-                    'alpr_verified'      => true,
-                    'snapshot_url'       => $relSnapshotPath,
-                    'created_at'         => $nowTime,
-                    'entry_time'         => $nowTime,
-                    'entry_time_display' => $nowDisplay,
-                    'wait_seconds'       => 0,
-                    'wait_text'          => 'Just now',
-                    'category'           => $category,
-                    'category_notes'     => $categoryNotes,
-                    'vehicle_type'       => PlateHelper::detectType($cleanPlate),
-                    'is_frequent'        => $isFrequent,
-                    'visit_count'        => $visitCount,
-                    'skip_details'       => $isFrequent,
-                ]);
-
-                // Also fire camera banner
-                fire_event('alpr_banner_entrance', [
-                    'camera'             => 'entrance',
-                    'plate_number'       => $cleanPlate,
-                    'formatted_plate'    => $displayPlate,
-                    'confidence'         => $confidence,
-                    'snapshot_url'       => $relSnapshotPath,
-                    'time'               => date('H:i:s'),
-                    'entry_time_display' => $nowDisplay,
-                ]);
-            }
+            fire_event('alpr_banner_entrance', [
+                'camera'             => 'entrance',
+                'plate_number'       => $cleanPlate,
+                'formatted_plate'    => $displayPlate,
+                'confidence'         => $confidence,
+                'snapshot_url'       => $relSnapshotPath,
+                'time'               => date('H:i:s'),
+                'entry_time_display' => $nowDisplay,
+                'request_id'         => $matchedRequestId,
+            ]);
+            $outcome = 'queued_entry';
         }
     } else {
         // Exit camera: Find ACTIVE session for this vehicle
         $sessStmt = $db->prepare('
-            SELECT id, ticket_id, driver_name, driver_phone, destination, entry_time,
-                   TIMESTAMPDIFF(MINUTE, entry_time, NOW()) AS duration_minutes
-            FROM parking_sessions 
-            WHERE plate_number = :plate AND status = "ACTIVE"
-            ORDER BY id DESC LIMIT 1
+            SELECT s.id, s.ticket_id, s.driver_name, s.driver_phone, s.destination, s.entry_time,
+                   s.entry_snapshot, s.exit_snapshot, e.approved_until,
+                   TIMESTAMPDIFF(MINUTE, s.entry_time, NOW()) AS duration_minutes
+            FROM parking_sessions s
+            LEFT JOIN parking_extensions e ON e.session_id = s.id
+            WHERE s.plate_number = :plate AND s.status = "ACTIVE"
+            ORDER BY s.id DESC LIMIT 1
         ');
         $sessStmt->execute([':plate' => $cleanPlate]);
         $activeSess = $sessStmt->fetch();
 
         if ($activeSess) {
             $matchedSessionId = (int)$activeSess['id'];
-            $driverName = trim((string)$activeSess['driver_name']);
-            $driverPhone = trim((string)$activeSess['driver_phone']);
+            $entryTs = strtotime($activeSess['entry_time']);
+            $approvedUntilTs = !empty($activeSess['approved_until']) ? strtotime($activeSess['approved_until']) : 0;
+            $expectedExitTs = max($entryTs + 7200, $approvedUntilTs);
+            $overdueMinutes = max(0, (int)floor((time() - $expectedExitTs) / 60));
+            $isOverstay = time() >= $expectedExitTs;
+            $isOverstayHolding = $isOverstay && (time() - $expectedExitTs) >= 8 * 3600;
+            $exitTimestamp = date('Y-m-d H:i:s');
 
-            // Check if details were actually collected (not default 'Visitor' or empty phone)
-            $hasDetails = (!empty($driverName) && $driverName !== 'Visitor' && !empty($driverPhone) && $driverPhone !== '254700000000');
+            $hasDetails = gate_camera_has_driver_details($activeSess['driver_name'] ?? '', $activeSess['driver_phone'] ?? '');
 
-            if ($hasDetails) {
-                // Vehicle had complete data collected -> Standard exit candidate for guard
+            if ($hasDetails && $isOverstay) {
+                $durationMinutes = max(1, (int)floor((time() - $entryTs) / 60));
+                $exitMethod = $isOverstayHolding ? 'alpr_exit_overstay_hold' : 'alpr_exit_overstay';
+                $exitNote = $isOverstayHolding
+                    ? "ALPR exit recorded from overstay holding after {$overdueMinutes} overdue minutes."
+                    : "ALPR exit recorded for overstay after {$overdueMinutes} overdue minutes.";
+
+                $db->prepare('
+                    UPDATE parking_sessions
+                    SET status = "COMPLETED", exit_time = :exit_time, duration_minutes = :duration,
+                        exit_snapshot = COALESCE(:snapshot, exit_snapshot), exit_method = :exit_method,
+                        notes = CONCAT_WS(CHAR(10), NULLIF(notes, ""), :exit_note), synced_to_cloud = 0
+                    WHERE id = :id AND status = "ACTIVE"
+                ')->execute([
+                    ':exit_time'   => $exitTimestamp,
+                    ':duration'    => $durationMinutes,
+                    ':snapshot'    => $relSnapshotPath,
+                    ':exit_method' => $exitMethod,
+                    ':exit_note'   => $exitNote,
+                    ':id'          => $matchedSessionId,
+                ]);
+                $db->prepare('UPDATE visitors SET status = "EXPIRED" WHERE plate_number = ? AND status = "PENDING"')
+                   ->execute([$cleanPlate]);
+
+                fire_event('session_completed', [
+                    'session_id'          => $matchedSessionId,
+                    'ticket_id'           => $activeSess['ticket_id'],
+                    'plate_number'        => $cleanPlate,
+                    'formatted_plate'     => $displayPlate,
+                    'entry_time'          => $activeSess['entry_time'],
+                    'exit_time'           => $exitTimestamp,
+                    'exit_time_display'   => date('h:i A', strtotime($exitTimestamp)),
+                    'duration_minutes'    => $durationMinutes,
+                    'duration_text'       => gate_camera_format_duration($durationMinutes),
+                    'exit_method'         => $exitMethod,
+                    'is_overstay'         => true,
+                    'is_overstay_holding' => $isOverstayHolding,
+                    'overdue_minutes'     => $overdueMinutes,
+                    'snapshot_url'        => $relSnapshotPath,
+                    'time'                => date('H:i:s', strtotime($exitTimestamp)),
+                ]);
+                $cloudSyncSessionId = $matchedSessionId;
+                $outcome = 'exit_overstay_completed';
+            } elseif ($hasDetails) {
                 if ($relSnapshotPath) {
                     $db->prepare('UPDATE parking_sessions SET exit_snapshot = ? WHERE id = ?')
                        ->execute([$relSnapshotPath, $matchedSessionId]);
                 }
 
-                $durMins = (int)$activeSess['duration_minutes'];
-                $durHours = floor($durMins / 60);
-                $remMins = $durMins % 60;
-                $durationText = $durHours > 0 ? "{$durHours}h {$remMins}m" : "{$remMins} mins";
-
-                fire_event('exit_candidate', [
-                    'session_id'         => $matchedSessionId,
-                    'ticket_id'          => $activeSess['ticket_id'],
-                    'plate_number'       => $cleanPlate,
-                    'formatted_plate'    => $displayPlate,
-                    'driver_name'        => $activeSess['driver_name'],
-                    'driver_phone'       => PhoneHelper::formatDisplay($activeSess['driver_phone']),
-                    'destination'        => $activeSess['destination'],
-                    'entry_time'         => $activeSess['entry_time'],
-                    'entry_time_display' => date('h:i A', strtotime($activeSess['entry_time'])),
-                    'duration_minutes'   => $durMins,
-                    'duration_text'      => $durationText,
-                    'snapshot_url'       => $relSnapshotPath,
-                    'time'               => date('H:i:s'),
-                ]);
+                fire_event('exit_candidate', gate_camera_exit_candidate_payload($db, $activeSess, $cleanPlate, $relSnapshotPath, $policy));
+                $outcome = 'exit_candidate';
             } else {
-                // Vehicle had NO details collected -> Let it get out and inform the guard
                 $durationMinutes = max(1, (int)$activeSess['duration_minutes']);
-                $durHours = floor($durationMinutes / 60);
-                $durMins  = $durationMinutes % 60;
-                $durationText = $durHours > 0 ? "{$durHours}h {$durMins}m" : "{$durMins} mins";
+                $durationText = gate_camera_format_duration($durationMinutes);
                 $entryTime = $activeSess['entry_time'];
+                $exitMethod = $isOverstayHolding ? 'alpr_exit_overstay_hold' : ($isOverstay ? 'alpr_exit_overstay' : 'auto_exit_uncollected');
+                $exitNote = $isOverstayHolding
+                    ? "ALPR exit recorded from overstay holding after {$overdueMinutes} overdue minutes; driver details were not collected."
+                    : ($isOverstay
+                        ? "ALPR exit recorded for overstay after {$overdueMinutes} overdue minutes; driver details were not collected."
+                        : 'EXIT WITHOUT DETAILS: Vehicle left without collection of driver details.');
 
                 $db->prepare('
-                    UPDATE parking_sessions 
+                    UPDATE parking_sessions
                     SET status = "COMPLETED",
-                        exit_time = NOW(),
+                        exit_time = :exit_time,
                         duration_minutes = :dur,
-                        exit_snapshot = :snap,
-                        exit_method = "auto_exit_uncollected",
-                        notes = "EXIT WITHOUT DETAILS: Vehicle left without collection of driver details."
+                        exit_snapshot = COALESCE(:snap, exit_snapshot),
+                        exit_method = :exit_method,
+                        notes = CONCAT_WS(CHAR(10), NULLIF(notes, ""), :exit_note),
+                        synced_to_cloud = 0
                     WHERE id = :id
                 ')->execute([
-                    ':dur'  => $durationMinutes,
-                    ':snap' => $relSnapshotPath,
-                    ':id'   => $matchedSessionId,
+                    ':exit_time'   => $exitTimestamp,
+                    ':dur'         => $durationMinutes,
+                    ':snap'        => $relSnapshotPath,
+                    ':exit_method' => $exitMethod,
+                    ':exit_note'   => $exitNote,
+                    ':id'          => $matchedSessionId,
                 ]);
 
-                // Expire any pending visitor request for this plate
                 $db->prepare('UPDATE visitors SET status = "EXPIRED" WHERE plate_number = ? AND status = "PENDING"')
                    ->execute([$cleanPlate]);
 
-                fire_event('exit_without_details', [
-                    'session_id'         => $matchedSessionId,
-                    'ticket_id'          => $activeSess['ticket_id'],
-                    'plate_number'       => $cleanPlate,
-                    'formatted_plate'    => $displayPlate,
-                    'entry_time'         => $entryTime,
-                    'entry_time_display' => date('h:i A', strtotime($entryTime)),
-                    'exit_time'          => date('Y-m-d H:i:s'),
-                    'exit_time_display'  => date('h:i A'),
-                    'duration_minutes'   => $durationMinutes,
-                    'duration_text'      => $durationText,
-                    'snapshot_url'       => $relSnapshotPath,
-                    'driver_name'        => $activeSess['driver_name'],
-                    'message'            => "Vehicle {$displayPlate} exited without collection of details! Entered: " . date('h:i A', strtotime($entryTime)) . " | Exited: " . date('h:i A') . " ({$durationText}).",
-                    'time'               => date('H:i:s'),
-                ]);
+                $exitPayload = [
+                    'session_id'          => $matchedSessionId,
+                    'ticket_id'           => $activeSess['ticket_id'],
+                    'plate_number'        => $cleanPlate,
+                    'formatted_plate'     => $displayPlate,
+                    'entry_time'          => $entryTime,
+                    'entry_time_display'  => date('h:i A', strtotime($entryTime)),
+                    'exit_time'           => $exitTimestamp,
+                    'exit_time_display'   => date('h:i A', strtotime($exitTimestamp)),
+                    'duration_minutes'    => $durationMinutes,
+                    'duration_text'       => $durationText,
+                    'exit_method'         => $exitMethod,
+                    'is_overstay'         => $isOverstay,
+                    'is_overstay_holding' => $isOverstayHolding,
+                    'overdue_minutes'     => $overdueMinutes,
+                    'snapshot_url'        => $relSnapshotPath,
+                    'driver_name'         => $activeSess['driver_name'],
+                    'message'             => "Vehicle {$displayPlate} exited without collection of details! Entered: " . date('h:i A', strtotime($entryTime)) . " | Exited: " . date('h:i A', strtotime($exitTimestamp)) . " ({$durationText}).",
+                    'time'                => date('H:i:s', strtotime($exitTimestamp)),
+                ];
+                fire_event('exit_without_details', $exitPayload);
+                fire_event('session_completed', $exitPayload);
+                $cloudSyncSessionId = $matchedSessionId;
+                $outcome = 'exit_uncollected_completed';
             }
         } else {
-            // Exit detected with NO active session -> Find entry timestamp from pending visitors or ALPR
+            // Exit detected with NO active session -> check pending visitor, else prior completed exit, else entrance ALPR
             $visStmt = $db->prepare('
-                SELECT id, destination, created_at 
-                FROM visitors 
+                SELECT id, driver_name, driver_phone, destination, created_at
+                FROM visitors
                 WHERE plate_number = :plate AND status = "PENDING"
                 ORDER BY id DESC LIMIT 1
             ');
             $visStmt->execute([':plate' => $cleanPlate]);
             $pendingVis = $visStmt->fetch();
 
-            $entryTime = null;
-            $destination = 'Mombasa Mall';
-
             if ($pendingVis) {
                 $matchedRequestId = (int)$pendingVis['id'];
-                $entryTime = $pendingVis['created_at'];
-                $destination = $pendingVis['destination'] ?: 'Mombasa Mall';
-
-                // Mark pending request as EXPIRED so it drops from the guard queue
                 $db->prepare('UPDATE visitors SET status = "EXPIRED" WHERE id = ?')
                    ->execute([$matchedRequestId]);
+
+                $visName = gate_camera_has_driver_details($pendingVis['driver_name'] ?? '', $pendingVis['driver_phone'] ?? '')
+                    ? (string)$pendingVis['driver_name']
+                    : 'Uncollected Visitor';
+                $uncollected = gate_camera_create_uncollected_exit(
+                    $db,
+                    $cleanPlate,
+                    (string)$pendingVis['created_at'],
+                    (string)($pendingVis['destination'] ?: 'Mombasa Mall'),
+                    $relSnapshotPath,
+                    $visName,
+                    (string)($pendingVis['driver_phone'] ?? ''),
+                    'AUTO-EXIT: Vehicle exited while intake request was pending approval.'
+                );
+                $matchedSessionId = (int)$uncollected['session_id'];
+                $cloudSyncSessionId = $matchedSessionId;
+                $outcome = 'exit_uncollected_completed';
             } else {
-                // Check recent entrance detection
-                $detStmt = $db->prepare('
-                    SELECT created_at 
-                    FROM alpr_detections 
-                    WHERE camera = "entrance" AND plate_clean = :plate 
-                    ORDER BY id DESC LIMIT 1
-                ');
-                $detStmt->execute([':plate' => $cleanPlate]);
-                $entranceTime = $detStmt->fetchColumn();
-                $entryTime = $entranceTime ?: date('Y-m-d H:i:s', time() - 300);
+                $priorExit = gate_camera_find_recent_prior_exit($db, $cleanPlate);
+
+                if ($priorExit) {
+                    $matchedSessionId = (int)$priorExit['id'];
+                    fire_event('exit_already_recorded', [
+                        'session_id'        => $matchedSessionId,
+                        'ticket_id'         => $priorExit['ticket_id'],
+                        'plate_number'      => $cleanPlate,
+                        'formatted_plate'   => $displayPlate,
+                        'exit_time'         => $priorExit['exit_time'],
+                        'exit_time_display' => date('h:i A', strtotime($priorExit['exit_time'])),
+                        'snapshot_url'      => $relSnapshotPath,
+                        'time'              => date('H:i:s'),
+                    ]);
+                    $outcome = 'exit_already_recorded';
+                } else {
+                    $detStmt = $db->prepare('
+                        SELECT created_at
+                        FROM alpr_detections
+                        WHERE camera = "entrance" AND plate_clean = :plate
+                        ORDER BY id DESC LIMIT 1
+                    ');
+                    $detStmt->execute([':plate' => $cleanPlate]);
+                    $entranceTime = $detStmt->fetchColumn();
+                    $entryTime = $entranceTime ?: date('Y-m-d H:i:s', time() - 300);
+
+                    $uncollected = gate_camera_create_uncollected_exit(
+                        $db,
+                        $cleanPlate,
+                        (string)$entryTime,
+                        'Mombasa Mall',
+                        $relSnapshotPath
+                    );
+                    $matchedSessionId = (int)$uncollected['session_id'];
+                    $cloudSyncSessionId = $matchedSessionId;
+                    $outcome = 'exit_uncollected_completed';
+                }
             }
-
-            $entryTs = strtotime($entryTime);
-            $durationMinutes = max(1, (int)round((time() - $entryTs) / 60));
-            $durHours = floor($durationMinutes / 60);
-            $durMins  = $durationMinutes % 60;
-            $durationText = $durHours > 0 ? "{$durHours}h {$durMins}m" : "{$durMins} mins";
-            $ticketId = sprintf('MM-%s-AUTO-%04d', date('Ymd'), rand(1000, 9999));
-
-            // Create completed session
-            $insSess = $db->prepare('
-                INSERT INTO parking_sessions (
-                    ticket_id, plate_number, driver_name, driver_phone, destination,
-                    entry_time, exit_time, status, duration_minutes,
-                    entry_snapshot, exit_snapshot, entry_method, exit_method, notes, synced_to_cloud, created_at
-                ) VALUES (
-                    :ticket_id, :plate, "Uncollected Visitor", "", :dest,
-                    :entry_time, NOW(), "COMPLETED", :duration,
-                    NULL, :exit_snapshot, "alpr", "auto_exit_uncollected", "AUTO-EXIT: Vehicle left without collection of details.", 0, NOW()
-                )
-            ');
-            $insSess->execute([
-                ':ticket_id'      => $ticketId,
-                ':plate'          => $cleanPlate,
-                ':dest'           => $destination,
-                ':entry_time'     => $entryTime,
-                ':duration'       => $durationMinutes,
-                ':exit_snapshot'  => $relSnapshotPath,
-            ]);
-            $matchedSessionId = (int)$db->lastInsertId();
-
-            // Broadcast realtime event: Inform the guard that car left without details
-            fire_event('exit_without_details', [
-                'session_id'         => $matchedSessionId,
-                'ticket_id'          => $ticketId,
-                'plate_number'       => $cleanPlate,
-                'formatted_plate'    => $displayPlate,
-                'entry_time'         => $entryTime,
-                'entry_time_display' => date('h:i A', $entryTs),
-                'exit_time'          => date('Y-m-d H:i:s'),
-                'exit_time_display'  => date('h:i A'),
-                'duration_minutes'   => $durationMinutes,
-                'duration_text'      => $durationText,
-                'snapshot_url'       => $relSnapshotPath,
-                'message'            => "Vehicle {$displayPlate} exited without collection of details! Entered: " . date('h:i A', $entryTs) . " | Exited: " . date('h:i A') . " ({$durationText}).",
-                'time'               => date('H:i:s'),
-            ]);
         }
     }
 
@@ -448,22 +483,43 @@ try {
         ':sess_id' => $matchedSessionId,
     ]);
     $detId = (int)$db->lastInsertId();
-    if($policy['requires_supervisor'])fire_event('vehicle_restricted',array_merge($policy,['detection_id'=>$detId,'camera'=>$camera,'plate_number'=>$cleanPlate,'formatted_plate'=>$displayPlate,'session_id'=>$heldVisit['id']??0,'detected_at'=>date('Y-m-d H:i:s')]));
+
+    if ($policy['requires_supervisor']) {
+        fire_event('vehicle_restricted', array_merge($policy, [
+            'detection_id'    => $detId,
+            'camera'          => $camera,
+            'plate_number'    => $cleanPlate,
+            'formatted_plate' => $displayPlate,
+            'session_id'      => $heldVisit['id'] ?? 0,
+            'snapshot_url'    => $relSnapshotPath,
+            'detected_at'     => date('Y-m-d H:i:s'),
+        ]));
+    }
+
     $db->commit();
+    if ($cloudSyncSessionId !== null) {
+        CloudSyncService::syncSession($cloudSyncSessionId);
+    }
 
     echo json_encode([
         'ok'   => true,
         'data' => [
             'detection_id'       => $detId,
             'camera'             => $camera,
+            'outcome'            => $outcome,
             'plate_number'       => $cleanPlate,
             'formatted_plate'    => $displayPlate,
+            'snapshot_url'       => $relSnapshotPath,
             'matched_request_id' => $matchedRequestId,
             'matched_session_id' => $matchedSessionId,
+            'restriction'        => $policy['requires_supervisor'] ? $policy : null,
         ],
     ]);
 } catch (Throwable $e) {
-    if(isset($db)&&$db->inTransaction())$db->rollBack();
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
     error_log('ALPR DETECTION ERROR: ' . $e->getMessage());
+    http_response_code(500);
     echo json_encode(['ok' => false, 'error' => 'Database error while saving ALPR detection: ' . $e->getMessage()]);
 }

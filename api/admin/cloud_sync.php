@@ -20,7 +20,7 @@ admin_require_mutation($action, ['trigger']);
 
 try {
     $db = get_db();
-    $config = require __DIR__ . '/../../config/config.php';
+    $config = get_config();
     $sCfg = $config['cloud_sync'] ?? [];
 
     // -------------------------------------------------------------

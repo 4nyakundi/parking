@@ -3,5 +3,6 @@ deployment:
   tasks:
     - /bin/mkdir -p /home/mombasam/public_html/parking
     - /bin/chmod 0755 /home/mombasam/public_html/parking
-    - /bin/bash -o pipefail -c 'if [ "$(pwd -P)" != "/home/mombasam/public_html/parking" ]; then /bin/tar --exclude=config/config.local.php --exclude=cloud/config.cloud.local.php -cf - index.php admin api assets cloud config driver guard includes vendor | /bin/tar -xf - -C /home/mombasam/public_html/parking; fi'
-    - /bin/mkdir -p /home/mombasam/public_html/parking/storage/logs /home/mombasam/public_html/parking/storage/backups /home/mombasam/public_html/parking/storage/snapshots
+    - /bin/bash -o pipefail -c 'if [ "$(pwd -P)" != "/home/mombasam/public_html/parking" ]; then /bin/tar --exclude=config/config.local.php --exclude=config/secrets.local.php --exclude=config/mail.local.php --exclude=config/firebase-service-account.local.json --exclude=cloud/config.cloud.local.php -cf - .htaccess index.php login.php admin api assets cloud config driver guard includes public vendor | /bin/tar -xf - -C /home/mombasam/public_html/parking; fi'
+    - /bin/mkdir -p /home/mombasam/public_html/parking/storage/logs /home/mombasam/public_html/parking/storage/backups /home/mombasam/public_html/parking/storage/snapshots /home/mombasam/public_html/parking/storage/security
+    - /bin/chmod 0700 /home/mombasam/public_html/parking/storage/security

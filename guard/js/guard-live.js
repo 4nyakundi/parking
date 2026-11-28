@@ -281,7 +281,12 @@ const GuardLive = (() => {
                     'session_created', 'session_completed'].includes(event.type)) {
                     snapshotNeeded = true;
                     if (event.type === 'new_request') playDingSound();
-                } else handleServerEvent(event);
+                } else {
+                    handleServerEvent(event);
+                    if (['plate_verified_entrance', 'exit_without_details', 'vehicle_restricted'].includes(event.type)) {
+                        snapshotNeeded = true;
+                    }
+                }
                 STATE.lastEventId = Number(event.id);
             }
             STATE.lastEventId = Math.max(STATE.lastEventId, Number(data.last_event_id));

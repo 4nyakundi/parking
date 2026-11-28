@@ -354,6 +354,9 @@ async function submitPinLogin() {
         const json = await res.json();
 
         if (json.ok && json.data) {
+            if (json.csrf_token) {
+                STATE.csrfToken = json.csrf_token;
+            }
             setAuthenticatedUser(json.data);
             hidePinModal();
             playDingSound();
@@ -582,10 +585,16 @@ function handleServerEvent(event) {
             logActivity(`Exit candidate: ${p.formatted_plate || p.plate_number}`, 'warn');
             break;
 
+        case 'exit_already_recorded':
+            showToast(`Exit already recorded today for ${p.formatted_plate || p.plate_number} at ${p.exit_time_display || p.exit_time}.`);
+            logActivity(`Repeat exit read: ${p.formatted_plate || p.plate_number} was recorded out at ${p.exit_time_display || p.exit_time}.`, 'warn');
+            break;
+
         case 'exit_without_details':
             playAlertChime();
             removePendingCard(p.plate_number);
             showExitWithoutDetailsBanner(p);
+            loadActiveSessions();
             logActivity(`⚠️ ${p.formatted_plate || p.plate_number} exited WITHOUT details! In: ${p.entry_time_display || p.entry_time || '--'} | Out: ${p.exit_time_display || p.time || '--'} (${p.duration_text || ''})`, 'warn');
             break;
 
@@ -1985,63 +1994,184 @@ function printReceiptDirect() {
 // --------------------------------------------------------------------
 async function triggerCameraPlateFetch(targetCam = 'entrance') {
     const isExit = targetCam === 'exit';
+    const camRole = isExit ? 'exit' : 'entrance';
+    const camName = isExit ? 'Gate 2 Exit Camera (192.168.1.210)' : 'Gate 1 Entrance Camera (192.168.1.230)';
     const btn = document.getElementById(isExit ? 'btnFetchExitCameraPlate' : 'btnFetchCameraPlate');
     const btnText = document.getElementById(isExit ? 'btnFetchExitCamText' : 'btnFetchCamText');
-    const origText = btnText ? btnText.textContent : (isExit ? 'Fetch Exit Camera Plate Now' : 'Fetch Camera Plate Now');
+    const origText = btnText ? btnText.textContent : (isExit ? 'Fetch Exit Camera Plate Now' : 'Fetch Entry Plate');
 
     if (btn) {
         btn.disabled = true;
-        if (btnText) btnText.textContent = isExit ? 'Scanning Dahua NVR (192.168.0.3 Ch 2)...' : 'Scanning Dahua NVR (192.168.0.3 Ch 1)...';
+        if (btnText) btnText.textContent = isExit ? 'Scanning Gate 2 Exit (192.168.1.210)...' : 'Scanning Gate 1 Entry (192.168.1.230)...';
     }
 
     try {
         const res = await fetch('../api/gate/fetch-camera-plate.php', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ camera: isExit ? 'exit' : 'entrance' }),
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': STATE.csrfToken || '',
+            },
+            body: JSON.stringify({ camera: camRole }),
         });
         const json = await res.json();
 
         if (json.ok) {
-            if (json.plate_found && json.data) {
-                playDingSound();
-                showToast(`✓ ${isExit ? 'Exit' : 'Entrance'} camera detected: ${json.data.formatted_plate}`);
-                
+            if (json.is_duplicate && !isExit) {
+                playAlertChime();
+                showToast(`⚠️ Vehicle ${json.formatted_plate || json.plate_number} is already inside.`);
+                showEntranceAlprBanner({
+                    formatted_plate: `${json.formatted_plate || json.plate_number} (INSIDE #${json.ticket_id || json.active_session?.ticket_id || ''})`,
+                    plate_number: json.plate_number,
+                    confidence: 0.95,
+                    time: json.entry_time_display || new Date().toLocaleTimeString('en-GB'),
+                });
+            } else if (json.plate_found && json.data) {
+                if (json.data.restriction?.requires_supervisor && typeof ParkingAlerts !== 'undefined') {
+                    ParkingAlerts.show({
+                        ...json.data.restriction,
+                        detection_id: 0,
+                        camera: camRole,
+                        plate_number: json.data.plate_number,
+                        formatted_plate: json.data.formatted_plate,
+                        session_id: json.data.session_id || 0,
+                        snapshot_url: json.data.snapshot_url || null,
+                    });
+                }
+
                 if (isExit) {
-                    const searchInput = document.getElementById('exitSearchInput');
-                    if (searchInput) {
-                        searchInput.value = json.data.formatted_plate || json.data.plate_number;
+                    if (json.already_exited) {
+                        showToast(json.message || `Exit already recorded today for ${json.data.formatted_plate}.`);
+                        const area = document.getElementById('exitCandidateArea');
+                        if (area) {
+                            const snapHtml = json.data.snapshot_url
+                                ? `<img src="../${escapeHtml(json.data.snapshot_url)}" alt="Exit camera snapshot" style="width:96px;height:64px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;" onclick="window.open(this.src,'_blank')">`
+                                : '';
+                            area.innerHTML = `
+                                <div class="exit-card" style="border-color:#059669; background:#f0fdf4;">
+                                    <div class="exit-card-header">
+                                        <div class="exit-cam-badge">
+                                            <span class="pulse-dot"></span>
+                                            <span>GATE 2 EXIT CAMERA (192.168.1.210) &bull; ALREADY CLEARED</span>
+                                        </div>
+                                        <button type="button" class="btn-exit-card-dismiss" onclick="document.getElementById('exitCandidateArea').innerHTML=''" aria-label="Dismiss">&times;</button>
+                                    </div>
+                                    <div class="exit-card-banner" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                                        ${snapHtml}
+                                        <div class="exit-plate-wrapper">
+                                            <span class="plate-flag-ke">KE</span>
+                                            <span class="exit-plate-val">${escapeHtml(json.data.formatted_plate || json.data.plate_number)}</span>
+                                        </div>
+                                        <div class="exit-ticket-wrapper">
+                                            <span class="exit-ticket-lbl">EXIT RECORDED</span>
+                                            <span class="exit-ticket-num">${escapeHtml(json.data.exit_time_display || json.data.exit_time || 'Today')} &bull; ${escapeHtml(json.data.ticket_id || '')}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            `;
+                        }
+                        switchTab('leaving');
+                    } else {
+                        playDingSound();
+                        showToast(`✓ Exit camera detected: ${json.data.formatted_plate}`);
+                        const searchInput = document.getElementById('exitSearchInput');
+                        if (searchInput) {
+                            searchInput.value = json.data.formatted_plate || json.data.plate_number;
+                        }
+                        if (json.data.session_id) {
+                            showExitCandidateCard(json.data);
+                        } else {
+                            const area = document.getElementById('exitCandidateArea');
+                            if (area) {
+                                const plateDisp = escapeHtml(json.data.formatted_plate || json.data.plate_number);
+                                const snapHtml = json.data.snapshot_url
+                                    ? `<img src="../${escapeHtml(json.data.snapshot_url)}" alt="Exit camera snapshot" style="width:96px;height:64px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;" onclick="window.open(this.src,'_blank')">`
+                                    : '';
+                                const restr = json.data.restriction;
+                                const restrHtml = (restr && restr.requires_supervisor)
+                                    ? `<div style="margin-bottom:10px;padding:8px 12px;border-radius:6px;background:#fef2f2;border:1px solid #ef4444;color:#991b1b;font-weight:800;font-size:12px;">${escapeHtml(restr.blacklist_reason || 'Restricted vehicle at Exit Gate — supervisor approval required.')}</div>`
+                                    : '';
+                                area.innerHTML = `
+                                    <div class="exit-card" style="border-color:#d97706; background:#fffbeb;">
+                                        <div class="exit-card-header">
+                                            <div class="exit-cam-badge">
+                                                <span class="pulse-dot"></span>
+                                                <span>GATE 2 EXIT CAMERA (192.168.1.210) &bull; NO ACTIVE SESSION</span>
+                                            </div>
+                                            <button type="button" class="btn-exit-card-dismiss" onclick="document.getElementById('exitCandidateArea').innerHTML=''" aria-label="Dismiss">&times;</button>
+                                        </div>
+                                        ${restrHtml}
+                                        <div class="exit-card-banner" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                                            ${snapHtml}
+                                            <div class="exit-plate-wrapper">
+                                                <span class="plate-flag-ke">KE</span>
+                                                <span class="exit-plate-val">${plateDisp}</span>
+                                            </div>
+                                            <div class="exit-ticket-wrapper">
+                                                <span class="exit-ticket-lbl">UNREGISTERED / UNMATCHED</span>
+                                                <span class="exit-ticket-num">${escapeHtml(json.data.driver_name || 'No active entry ticket found')}</span>
+                                            </div>
+                                        </div>
+                                        <button type="button" class="btn-clear-exit-giant" style="background:#d97706;" onclick="openSupervisorOverrideModal('${escapeHtml(json.data.plate_number)}')">
+                                            <span>Supervisor Exit Override (${plateDisp})</span>
+                                        </button>
+                                    </div>
+                                `;
+                            }
+                            switchTab('leaving');
+                            searchExitSessions(json.data.plate_number);
+                        }
                     }
-                    searchExitSessions(json.data.plate_number);
                 } else {
+                    playDingSound();
+                    showToast(`✓ Entrance camera detected: ${json.data.formatted_plate}`);
                     showEntranceAlprBanner({
                         formatted_plate: json.data.formatted_plate,
                         plate_number: json.data.plate_number,
                         confidence: json.data.confidence || 0.95,
                         time: new Date().toLocaleTimeString('en-GB')
                     });
-                    await loadPendingRequests();
-                    setTimeout(() => {
+                    const reqKey = String(json.data.request_id || '');
+                    if (reqKey) {
+                        const queueItem = {
+                            id: json.data.request_id,
+                            request_id: json.data.request_id,
+                            plate_number: json.data.plate_number,
+                            formatted_plate: json.data.formatted_plate,
+                            driver_name: json.data.driver_name || 'Visitor',
+                            driver_phone: json.data.driver_phone || '',
+                            destination: json.data.destination || 'G-01 Naivas Supermarket',
+                            source: 'alpr_camera',
+                            alpr_verified: true,
+                            snapshot_url: json.data.snapshot_url || null,
+                            wait_text: 'Just now',
+                            category: json.data.category || 'regular',
+                            is_frequent: !!json.data.is_frequent,
+                            visit_count: Number(json.data.visit_count || 0),
+                        };
+                        STATE.pendingRequestsMap = STATE.pendingRequestsMap || {};
+                        STATE.pendingRequestsMap[reqKey] = queueItem;
+                        prependPendingCard(queueItem);
+                    }
+                    loadPendingRequests();
+                    if (reqKey) {
                         openVehicleIntakeModal(json.data.request_id);
-                    }, 200);
+                    }
                 }
-            } else if (json.is_duplicate && !isExit) {
-                showToast(`⚠️ Vehicle ${json.formatted_plate} is already inside.`);
             } else {
-                showToast(json.message || `Dahua NVR (${isExit ? '192.168.0.3 Ch 2' : '192.168.0.3 Ch 1'}) is live.`);
+                showToast(json.message || `${camName} checked. No vehicle plate currently in detection zone.`);
             }
 
             const statusLabel = document.getElementById(isExit ? 'camExitStatusLabel' : 'camEntranceStatusLabel');
             if (statusLabel) {
-                statusLabel.textContent = json.camera_online 
-                    ? (isExit ? 'Dahua NVR Exit (192.168.0.3 Ch 2): Online' : 'Dahua NVR (192.168.0.3 Ch 1): Online')
-                    : (isExit ? 'Dahua NVR Exit (192.168.0.3 Ch 2): Connecting...' : 'Dahua NVR (192.168.0.3 Ch 1): Connecting...');
+                const prefix = isExit ? 'Exit camera' : 'Entry camera';
+                statusLabel.textContent = json.camera_online ? `${prefix}: Online` : `${prefix}: Offline`;
             }
         } else {
             showToast(json.error || 'Failed to fetch camera plate.');
         }
     } catch (e) {
-        showToast(`Could not reach Dahua NVR ${isExit ? 'Exit (192.168.0.3 Ch 2)' : 'Entrance (192.168.0.3 Ch 1)'} endpoint.`);
+        showToast(`Could not reach ${camName} endpoint.`);
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -2101,18 +2231,27 @@ async function scanCameraIntoWizard() {
     try {
         const res = await fetch('../api/gate/fetch-camera-plate.php', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': STATE.csrfToken || '',
+            },
+            body: JSON.stringify({ camera: 'entrance', wizard_only: true }),
         });
         const json = await res.json();
 
-        if (json.ok && json.data && json.data.formatted_plate) {
+        if (json.ok && json.is_duplicate) {
+            playAlertChime();
+            showToast(`⚠️ Vehicle ${json.formatted_plate || json.plate_number} is already inside.`);
+        } else if (json.ok && json.data && json.data.formatted_plate) {
             playDingSound();
-            if (plateInput) plateInput.value = json.data.formatted_plate;
+            if (plateInput) {
+                plateInput.value = json.data.formatted_plate;
+                plateInput.dispatchEvent(new Event('input'));
+            }
             if (nameInput) nameInput.focus();
             showToast(`✓ Camera scanned: ${json.data.formatted_plate}`);
         } else {
-            showToast('Camera live snapshot captured. Enter plate to register.');
+            showToast(json.message || 'Camera live snapshot captured. Enter plate to register.');
         }
     } catch (e) {
         showToast('Camera scan error.');
@@ -2190,9 +2329,18 @@ function showExitCandidateCard(session) {
     const entryTime = session.entry_time_display || session.entry_time || '--';
     const ticketId = session.ticket_id || 'MM-EXIT';
 
-    const clearExitLabel = (typeof CURRENT_LANG !== 'undefined' && CURRENT_LANG === 'sw') 
+    const clearExitLabel = (typeof CURRENT_LANG !== 'undefined' && CURRENT_LANG === 'sw')
         ? `REKODI GARI KUTOKA (${cleanPlateStr})`
         : `RECORD VEHICLE EXIT (${cleanPlateStr})`;
+
+    const snapHtml = session.snapshot_url
+        ? `<img src="../${escapeHtml(session.snapshot_url)}" alt="Exit snapshot" style="width:96px;height:64px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:pointer;" onclick="window.open(this.src,'_blank')">`
+        : '';
+    const restrictionBanner = session.requires_supervisor
+        ? `<div style="margin-bottom:10px;padding:8px 12px;border-radius:6px;background:#fef2f2;border:1px solid #ef4444;color:#991b1b;font-weight:800;font-size:12px;">
+            ${session.is_clamped ? 'CLAMPED VEHICLE: Supervisor must record clamp release before departure.' : (session.is_blacklisted ? 'BLACKLISTED VEHICLE: Supervisor authorization required to leave.' : 'OPEN INCIDENT: Supervisor authorization required to leave.')}
+           </div>`
+        : '';
 
     area.innerHTML = `
         <div class="exit-card">
@@ -2203,8 +2351,9 @@ function showExitCandidateCard(session) {
                 </div>
                 <button type="button" class="btn-exit-card-dismiss" onclick="document.getElementById('exitCandidateArea').innerHTML=''" title="Dismiss Alert" aria-label="Dismiss">&times;</button>
             </div>
-
-            <div class="exit-card-banner">
+            ${restrictionBanner}
+            <div class="exit-card-banner" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                ${snapHtml}
                 <div class="exit-plate-wrapper">
                     <span class="plate-flag-ke">KE</span>
                     <span class="exit-plate-val">${escapeHtml(cleanPlateStr)}</span>

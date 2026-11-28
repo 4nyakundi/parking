@@ -149,12 +149,13 @@ $config = [
     // Cloud Synchronization Mirror
     // ---------------------------------------------------------
     'cloud_sync' => [
-        'enabled'          => false, // Set true once remote cPanel server is configured
-        'endpoint'         => 'https://cloud.mombasamall.co.ke/remote/api/ingest.php',
+        'enabled'          => false, // Enabled via secrets.local.php on the Edge mother machine
+        'endpoint'         => 'https://mombasamall.co.ke/parking/cloud/api/ingest.php',
         'api_key' => '',
         'hmac_secret' => '',
+        'interval_minutes' => 1,
         'batch_size'       => 50,
-        'timeout_seconds'  => 10,
+        'timeout_seconds'  => 15,
     ],
 
     // ---------------------------------------------------------
