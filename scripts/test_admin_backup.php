@@ -49,4 +49,6 @@ register_shutdown_function(function()use($bootstrap,$sample,$restored,$dbCfg,$se
     }
     if(!$good)exit(1);
 });
+require_once __DIR__ . '/security_test_session.php';
+security_test_stamp_session($db);
 require __DIR__.'/../api/admin/backups.php';

@@ -1,46 +1,38 @@
 <?php
-/**
- * Mombasa Mall Basement Parking - Change Password Endpoint (Admins & Supervisors)
- */
-
 declare(strict_types=1);
-
 header('Content-Type: application/json; charset=utf-8');
-
+header('Cache-Control: no-store');
 require_once __DIR__ . '/../../includes/auth.php';
-require_once __DIR__ . '/../../includes/audit.php';
-
-$user = require_auth(true);
-
+require_once __DIR__ . '/../../includes/management_auth.php';
+require_once __DIR__ . '/../../includes/admin_actions.php';
 $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
-$oldPassword = (string)($input['old_password'] ?? '');
-$newPassword = (string)($input['new_password'] ?? '');
-
-if (strlen($newPassword) < 6) {
-    echo json_encode(['ok' => false, 'error' => 'Password must be at least 6 characters long.']);
-    exit;
-}
-
+$context = ($input['context'] ?? 'local') === 'cloud' ? 'cloud' : 'local';
+$user = $context === 'cloud' ? security_require_cloud(true, true) : require_auth(true, true);
+admin_require_mutation('change_password', ['change_password']);
 try {
-    $db = get_db();
-
-    $stmt = $db->prepare('SELECT password_hash FROM users WHERE id = ?');
-    $stmt->execute([$user['id']]);
-    $curr = $stmt->fetch();
-
-    if (!empty($curr['password_hash']) && !password_verify($oldPassword, $curr['password_hash'])) {
-        echo json_encode(['ok' => false, 'error' => 'Current password is incorrect.']);
-        exit;
-    }
-
-    $newHash = password_hash($newPassword, PASSWORD_BCRYPT);
-    $upd = $db->prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?');
-    $upd->execute([$newHash, $user['id']]);
-
-    audit_log($user['id'], 'CHANGE_PASSWORD', 'users', (string)$user['id'], null, ['status' => 'Password changed']);
-
-    echo json_encode(['ok' => true, 'message' => 'Password updated successfully.']);
+    if ($context === 'local' && !in_array($user['role'], ['admin', 'supervisor'], true)) throw new DomainException('Only management accounts use passwords.');
+    $new = (string)($input['new_password'] ?? '');
+    security_validate_password($new);
+    $ticket = security_rate_reserve("credential-check:{$context}:{$user['id']}", 5);
+    $db = security_context_db($context); $table = $context === 'cloud' ? 'cloud_users' : 'users';
+    $db->beginTransaction();
+    $query = $db->prepare("SELECT * FROM {$table} WHERE id=? FOR UPDATE"); $query->execute([$user['id']]); $account = $query->fetch(PDO::FETCH_ASSOC);
+    if (!$account || empty($account['password_hash']) || !password_verify((string)($input['old_password'] ?? ''), $account['password_hash'])) throw new DomainException('Current password is incorrect.');
+    if (password_verify($new, $account['password_hash'])) throw new InvalidArgumentException('Choose a password different from the current password.');
+    $sql = "UPDATE {$table} SET password_hash=?, must_change_password=0 WHERE id=?";
+    $db->prepare($sql)->execute([password_hash($new, PASSWORD_BCRYPT), $user['id']]);
+    $db->commit();
+    security_state("profile:{$context}:{$user['id']}", function (&$state) { $state['must_change_password'] = false; $state['version'] = (int)($state['version'] ?? 0) + 1; });
+    security_rate_success([$ticket]);
+    security_auth_event($context, (int)$user['id'], 'CHANGE_PASSWORD');
+    security_clear_session();
+    echo json_encode(['ok' => true, 'need_login' => true, 'message' => 'Password updated. All existing sessions have ended. Sign in with your new password and email code.']);
+} catch (ParkingRateLimit $e) {
+    if (isset($db) && $db->inTransaction()) $db->rollBack();
+    http_response_code(429); header('Retry-After: ' . $e->retryAfter); echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
 } catch (Throwable $e) {
-    error_log('CHANGE PASSWORD ERROR: ' . $e->getMessage());
-    echo json_encode(['ok' => false, 'error' => 'Failed to update password.']);
+    if (isset($db) && $db->inTransaction()) $db->rollBack();
+    http_response_code($e instanceof LogicException ? 422 : 503);
+    error_log('PASSWORD CHANGE: ' . get_class($e));
+    echo json_encode(['ok' => false, 'error' => $e instanceof LogicException ? $e->getMessage() : 'Could not confirm the password change. Sign in again or contact your administrator.']);
 }

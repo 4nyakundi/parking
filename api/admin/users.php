@@ -13,6 +13,7 @@ require_once __DIR__ . '/../../includes/audit.php';
 require_once __DIR__ . '/../../includes/parking_operations.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 require_once __DIR__ . '/../../includes/security.php';
+require_once __DIR__ . '/../../includes/account_security.php';
 
 $currUser = require_role(['supervisor', 'admin'], true);
 
@@ -27,17 +28,28 @@ try {
 
     // 1. LIST USERS
     if ($action === 'list') {
-        $stmt = $db->query('
+        $hasGoogleCol = security_ensure_google_column($db, 'local');
+        $colSelect = $hasGoogleCol ? ', google_email' : '';
+        $stmt = $db->query("
             SELECT id, username, full_name, role, phone, is_active, last_login_at, created_at,
                    (pin_hash IS NOT NULL) AS has_pin,
                    (password_hash IS NOT NULL) AS has_password
+                   {$colSelect}
             FROM users
-            ORDER BY role = "admin" DESC, role = "supervisor" DESC, id ASC
-        ');
+            ORDER BY role = \"admin\" DESC, role = \"supervisor\" DESC, id ASC
+        ");
         $rows = $stmt->fetchAll();
+
+        $activeShifts = [];
+        try {
+            $shiftRows = $db->query("SELECT guard_id FROM parking_shifts WHERE ended_at IS NULL")->fetchAll();
+            foreach ($shiftRows as $sr) $activeShifts[(int)$sr['guard_id']] = true;
+        } catch (Throwable) {}
 
         $users = [];
         foreach ($rows as $r) {
+            $profile = security_profile('local', (int)$r['id']);
+            $gEmail = (string)($r['google_email'] ?? $profile['google_email'] ?? '');
             $users[] = [
                 'id'            => (int)$r['id'],
                 'username'      => $r['username'],
@@ -45,9 +57,11 @@ try {
                 'role'          => $r['role'],
                 'phone'         => $r['phone'] ? PhoneHelper::formatDisplay($r['phone']) : '',
                 'raw_phone'     => $r['phone'],
+                'google_email'  => $gEmail,
                 'is_active'     => (bool)$r['is_active'],
                 'has_pin'       => (bool)$r['has_pin'],
                 'has_password'  => (bool)$r['has_password'],
+                'on_duty'       => !empty($activeShifts[(int)$r['id']]),
                 'last_login_at' => $r['last_login_at'],
                 'created_at'    => $r['created_at'],
             ];
@@ -67,7 +81,9 @@ try {
         $phone    = trim((string)($input['phone'] ?? ''));
         $pin      = trim((string)($input['pin'] ?? ''));
         $password = (string)($input['password'] ?? '');
+        $googleEmail = strtolower(trim((string)($input['google_email'] ?? '')));
 
+        $hasGoogleCol = security_ensure_google_column($db, 'local');
         $db->beginTransaction();
         $pinAccounts = security_lock_pin_accounts($db);
         $target = null;
@@ -80,8 +96,15 @@ try {
         }
         if (mb_strlen($fullName)>100 || mb_strlen($username)>50) throw new InvalidArgumentException('Name or username is too long.');
         if ($phone!=='' && !PhoneHelper::validate(PhoneHelper::normalize($phone))) throw new InvalidArgumentException('Enter a valid Kenyan phone number.');
-        if (!$target && $role==='guard' && $pin==='') throw new InvalidArgumentException('A new guard requires a PIN.');
-        if ($role!=='guard' && ($username==='' || (!$target && $password===''))) throw new InvalidArgumentException('Management accounts require a username and password.');
+        if ($googleEmail!=='' && !filter_var($googleEmail, FILTER_VALIDATE_EMAIL)) throw new InvalidArgumentException('Enter a valid Google email address.');
+        if ($googleEmail!=='') {
+            $existingGoogle = security_find_account_by_google_email($db, 'local', $googleEmail);
+            if ($existingGoogle && (int)$existingGoogle['id'] !== $userId) {
+                throw new InvalidArgumentException('This Google account is already authorized for another user (' . ($existingGoogle['username'] ?: $existingGoogle['full_name']) . ').');
+            }
+        }
+        if ($role==='guard' && $pin==='' && (!$target || empty($target['pin_hash']))) throw new InvalidArgumentException('A guard requires a PIN.');
+        if ($role!=='guard' && ($username==='' || ($password==='' && (!$target || empty($target['password_hash']))))) throw new InvalidArgumentException('Management accounts require a username and password.');
         if ($pin!=='') {
             security_require_unique_pin($pinAccounts, $pin, $userId);
         }
@@ -93,7 +116,8 @@ try {
         if (!in_array($role,['guard','supervisor','admin'],true)) { http_response_code(400); echo json_encode(['ok'=>false,'error'=>'Invalid account role.']); exit; }
         if ($userId===$currUser['id'] && $role!==$currUser['role']) { http_response_code(400); echo json_encode(['ok'=>false,'error'=>'Ask another administrator to change your role.']); exit; }
         if ($pin!=='' && !preg_match('/^[0-9]{4,6}$/',$pin)) { http_response_code(400); echo json_encode(['ok'=>false,'error'=>'Use a PIN with 4 to 6 digits.']); exit; }
-        if ($password!=='' && strlen($password)<8) { http_response_code(400); echo json_encode(['ok'=>false,'error'=>'Use a password with at least 8 characters.']); exit; }
+        if ($password!=='') security_validate_password($password);
+        if ($password!=='' && $role==='guard') throw new InvalidArgumentException('Guard accounts use PINs. Leave the password field blank.');
         $normPhone = !empty($phone) ? PhoneHelper::normalize($phone) : null;
 
         if ($userId > 0) {
@@ -106,6 +130,10 @@ try {
                 ':id'    => $userId,
             ]);
 
+            if ($hasGoogleCol) {
+                $db->prepare('UPDATE users SET google_email = ? WHERE id = ?')->execute([$googleEmail ?: null, $userId]);
+            }
+
             // Optional PIN reset
             if (!empty($pin)) {
                 $pinHash = password_hash($pin, PASSWORD_BCRYPT);
@@ -115,14 +143,25 @@ try {
             // Optional Password reset
             if (!empty($password)) {
                 $pwdHash = password_hash($password, PASSWORD_BCRYPT);
-                $db->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([$pwdHash, $userId]);
+                $db->prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?')->execute([$pwdHash, $userId]);
             }
+            security_state('profile:local:' . $userId, function (&$profile) use ($googleEmail, $target, $role, $username) {
+                $changed = false;
+                if ($target['role'] !== $role || (string)$target['username'] !== $username) $changed = true;
+                if (($profile['google_email'] ?? '') !== $googleEmail) {
+                    $profile['google_email'] = $googleEmail ?: null;
+                    $profile['google_subject'] = null; // Rebind on next verified sign-in
+                    $changed = true;
+                }
+                if ($changed) $profile['version'] = (int)($profile['version'] ?? 0) + 1;
+            });
 
             operation_audit($db,$currUser, 'UPDATE_USER', 'users', (string)$userId, [
                 'name' => $fullName,
                 'role' => $role,
                 'phone' => $normPhone,
                 'username' => $username,
+                'google_email' => $googleEmail,
                 'pin_changed' => $pin!=='',
                 'password_changed' => $password!=='',
             ]);
@@ -135,25 +174,52 @@ try {
             $pinHash = !empty($pin) ? password_hash($pin, PASSWORD_BCRYPT) : null;
             $pwdHash = !empty($password) ? password_hash($password, PASSWORD_BCRYPT) : null;
 
-            $ins = $db->prepare('
-                INSERT INTO users (username, full_name, role, pin_hash, password_hash, phone, is_active, created_at)
-                VALUES (:user, :name, :role, :pin, :pwd, :phone, 1, NOW())
-            ');
-            $ins->execute([
-                ':user'  => $username ?: null,
-                ':name'  => $fullName,
-                ':role'  => $role,
-                ':pin'   => $pinHash,
-                ':pwd'   => $pwdHash,
-                ':phone' => $normPhone,
-            ]);
+            if ($hasGoogleCol) {
+                $ins = $db->prepare('
+                    INSERT INTO users (username, full_name, role, pin_hash, password_hash, phone, google_email, is_active, must_change_password, created_at)
+                    VALUES (:user, :name, :role, :pin, :pwd, :phone, :g_email, 1, :must_change, NOW())
+                ');
+                $ins->execute([
+                    ':user'    => $username ?: null,
+                    ':name'    => $fullName,
+                    ':role'    => $role,
+                    ':pin'     => $pinHash,
+                    ':pwd'     => $pwdHash,
+                    ':phone'   => $normPhone,
+                    ':g_email' => $googleEmail ?: null,
+                    ':must_change' => $password !== '' ? 1 : 0,
+                ]);
+            } else {
+                $ins = $db->prepare('
+                    INSERT INTO users (username, full_name, role, pin_hash, password_hash, phone, is_active, must_change_password, created_at)
+                    VALUES (:user, :name, :role, :pin, :pwd, :phone, 1, :must_change, NOW())
+                ');
+                $ins->execute([
+                    ':user'  => $username ?: null,
+                    ':name'  => $fullName,
+                    ':role'  => $role,
+                    ':pin'   => $pinHash,
+                    ':pwd'   => $pwdHash,
+                    ':phone' => $normPhone,
+                    ':must_change' => $password !== '' ? 1 : 0,
+                ]);
+            }
             $newId = (int)$db->lastInsertId();
+
+            if ($googleEmail !== '') {
+                security_state('profile:local:' . $newId, function (&$profile) use ($googleEmail) {
+                    $profile['google_email'] = $googleEmail;
+                    $profile['google_subject'] = null;
+                    $profile['version'] = 1;
+                });
+            }
 
             operation_audit($db,$currUser, 'CREATE_USER', 'users', (string)$newId, [
                 'name' => $fullName,
                 'role' => $role,
                 'phone' => $normPhone,
                 'username' => $username,
+                'google_email' => $googleEmail,
                 'pin_changed' => $pin!=='',
                 'password_changed' => $password!=='',
             ]);
@@ -181,6 +247,7 @@ try {
         if ($target) {
             $newActive = $target['is_active'] ? 0 : 1;
             $db->prepare('UPDATE users SET is_active = ? WHERE id = ?')->execute([$newActive, $targetId]);
+            security_state('profile:local:' . $targetId, function (&$profile) { $profile['version'] = (int)($profile['version'] ?? 0) + 1; });
 
             operation_audit($db,$currUser,'TOGGLE_USER_ACTIVE','users',(string)$targetId,['was_active'=>(bool)$target['is_active'],'is_active'=>(bool)$newActive]);
             $db->commit();

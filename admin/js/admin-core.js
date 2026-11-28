@@ -33,6 +33,11 @@ const AdminTransport = (() => {
                     window.location.href = 'login.php?notice=session_expired';
                     return {ok:false,error:'Session expired'};
                 }
+                if (json.must_change_password) {
+                    sessionExpired = true;
+                    window.location.href = 'security.php';
+                    return {ok:false,error:'Password change required'};
+                }
                 if (!response.ok || !json.ok) {
                     notice(json.error || 'Request failed. Please retry.', 'error');
                     return {...json, ok:false, error:json.error || 'Request failed.'};

@@ -28,4 +28,6 @@ register_shutdown_function(function() use($case,$db,$sessionFile) {
     echo ($good ? 'PASS: ' : 'FAIL: ').'Data Bank admin '.$case.' with temporary tables'.PHP_EOL;
     if(!$good) exit(1);
 });
+require_once __DIR__ . '/security_test_session.php';
+security_test_stamp_session($db);
 require __DIR__ . '/../api/admin/databank.php';

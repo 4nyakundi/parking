@@ -36,6 +36,10 @@ test('permission denial does not sign out the administrator',async()=>{
 test('expired sessions redirect to login',async()=>{
     const h=transport(async()=>response({ok:false,need_login:true},401));await h.api.request('/api/users.php');assert.match(h.c.window.location.href,/login.php/);
 });
+test('a forced password change redirects management to account security',async()=>{
+    const h=transport(async()=>response({ok:false,must_change_password:true,error:'Change your temporary password'},403));
+    await h.api.request('/api/settings.php');assert.match(h.c.window.location.href,/security\.php$/);
+});
 test('failed changes report uncertainty without automatically replaying',async()=>{
     let count=0;const h=transport(async()=>{count++;throw Error('Lost connection');});
     const result=await h.api.request('/api/save.php',{method:'POST',body:'{}'});assert.equal(count,1);assert.match(result.error,/Check the record/);

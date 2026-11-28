@@ -26,6 +26,7 @@ if (!preg_match('/^[0-9]{4,6}$/', $newPin)) {
 }
 
 try {
+    $ticket = security_rate_reserve('pin-change-check:' . $user['id'], 5);
     $db = get_db();
     $db->beginTransaction();
     $accounts = security_lock_pin_accounts($db);
@@ -46,10 +47,15 @@ try {
     $upd = $db->prepare('UPDATE users SET pin_hash = ? WHERE id = ?');
     $upd->execute([$newHash, $user['id']]);
     $db->commit();
+    security_rate_success([$ticket]);
 
     audit_log($user['id'], 'CHANGE_PIN', 'users', (string)$user['id'], null, ['status' => 'PIN changed successfully']);
-
-    echo json_encode(['ok' => true, 'message' => 'PIN updated successfully.']);
+    security_clear_session();
+    echo json_encode(['ok' => true, 'need_login' => true, 'message' => 'PIN updated. All existing sessions have ended. Sign in with your new PIN.']);
+} catch (ParkingRateLimit $e) {
+    if (isset($db) && $db->inTransaction()) $db->rollBack();
+    http_response_code(429); header('Retry-After: ' . $e->retryAfter);
+    echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
 } catch (Throwable $e) {
     if (isset($db) && $db->inTransaction()) $db->rollBack();
     http_response_code($e instanceof InvalidArgumentException ? 422 : 500);

@@ -6,14 +6,10 @@ declare(strict_types=1);
 
 header('Content-Type: application/json; charset=utf-8');
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-if (empty($_SESSION['cloud_user_id'])) {
-    http_response_code(403);
-    echo json_encode(['ok' => false, 'error' => 'Unauthorized cloud session.']);
-    exit;
-}
+require_once __DIR__ . '/../../includes/management_auth.php';
+require_once __DIR__ . '/../../includes/admin_actions.php';
+security_require_cloud();
+admin_require_mutation('sync', ['sync']);
 
 require_once __DIR__ . '/../../includes/cloud_sync_service.php';
 

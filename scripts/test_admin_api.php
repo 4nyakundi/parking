@@ -90,4 +90,6 @@ register_shutdown_function(function()use($db,$case,$sessionFile){
     echo ($good?'PASS: ':'FAIL: ').'Admin API '.$case.' with temporary tables'.PHP_EOL;
     if(!$good){echo substr($output,0,1000).PHP_EOL;exit(1);}
 });
+require_once __DIR__ . '/security_test_session.php';
+security_test_stamp_session($db);
 require __DIR__.'/../api/admin/'.$endpoint;

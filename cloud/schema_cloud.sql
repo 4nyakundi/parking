@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS `cloud_users` (
     `password_hash` VARCHAR(255) NOT NULL,
     `full_name` VARCHAR(100) NOT NULL,
     `role` ENUM('management','executive') NOT NULL DEFAULT 'management',
+    `google_email` VARCHAR(150) NULL UNIQUE,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `must_change_password` TINYINT(1) NOT NULL DEFAULT 0,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

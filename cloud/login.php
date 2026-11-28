@@ -1,66 +1,12 @@
 <?php
-/**
- * Mombasa Mall Basement Parking - Remote Cloud Management Login
- * Industrial High-Security Gateway
- */
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-if (!empty($_SESSION['cloud_user_id'])) {
-    header('Location: index.php');
+require_once __DIR__ . '/../includes/management_auth.php';
+if (isset($_GET['logout'])) {
+    security_clear_session();
+    header('Location: login.php?notice=logged_out');
     exit;
 }
-
-$error = '';
-require_once __DIR__ . '/../includes/security.php';
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $username = trim((string)($_POST['username'] ?? ''));
-    $password = (string)($_POST['password'] ?? '');
-
-    $cfg = require __DIR__ . '/config.cloud.php';
-    if (file_exists(__DIR__ . '/config.cloud.local.php')) {
-        $localCfg = require __DIR__ . '/config.cloud.local.php';
-        if (is_array($localCfg)) {
-            $cfg = array_replace_recursive($cfg, $localCfg);
-        }
-    }
-    $dbCfg = $cfg['db'];
-
-    try {
-        $reservations = [];
-        $reservations[] = security_rate_reserve('cloud-login-ip:' . security_peer_ip(), 20);
-        $dsn = "mysql:host={$dbCfg['host']};port={$dbCfg['port']};dbname={$dbCfg['dbname']};charset=utf8mb4";
-        $pdo = new PDO($dsn, $dbCfg['username'], $dbCfg['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-
-        require_once __DIR__ . '/schema_init.php';
-        ensure_cloud_schema($pdo);
-
-        $stmt = $pdo->prepare('SELECT id, username, password_hash, full_name, role FROM cloud_users WHERE username = ? AND is_active = 1');
-        $stmt->execute([$username]);
-        $user = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($user) $reservations[] = security_rate_reserve('cloud-login-user-id:' . (int)$user['id'], 5);
-
-        if ($user && password_verify($password, $user['password_hash'])) {
-            security_rate_success($reservations);
-            session_regenerate_id(true);
-            $_SESSION['cloud_user_id'] = $user['id'];
-            $_SESSION['cloud_name']    = $user['full_name'];
-            $_SESSION['cloud_role']    = $user['role'];
-            header('Location: index.php');
-            exit;
-        } else {
-            error_log('CLOUD_LOGIN_FAILED peer=' . security_peer_ip());
-            $error = 'Invalid credentials. Access denied.';
-        }
-    } catch (ParkingRateLimit $e) {
-        http_response_code(429);
-        header('Retry-After: ' . $e->retryAfter);
-        $error = $e->getMessage();
-    } catch (Throwable $e) {
-        error_log('CLOUD LOGIN DATABASE: '.$e->getMessage());
-        $error = 'Cloud database is unavailable. Please contact your administrator.';
-    }
-}
+if (!empty($_SESSION['cloud_user_id'])) { header('Location: index.php'); exit; }
+$notice = $_GET['notice'] ?? '';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -70,15 +16,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <title>Cloud Executive Access - Mombasa Mall</title>
     <style>
         :root {
-            --bg-base: #0b0f17;
-            --panel: #111827;
-            --panel-border: #1f293d;
-            --border-highlight: #38bdf8;
-            --text-main: #f8fafc;
-            --text-muted: #94a3b8;
-            --accent: #0284c7;
-            --accent-hover: #0369a1;
-            --input-bg: #090e17;
+            --bg-base: #f4f6fb;
+            --panel: #ffffff;
+            --panel-border: #cbd5e1;
+            --border-highlight: #6d28d9;
+            --text-main: #0f172a;
+            --text-muted: #64748b;
+            --accent: #6d28d9;
+            --accent-hover: #5b21b6;
+            --input-bg: #ffffff;
+            --input-border: #cbd5e1;
+            --shadow: 0 8px 30px rgba(109,40,217,0.10), 0 1px 3px rgba(0,0,0,0.05);
         }
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
         body {
@@ -93,20 +41,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .login-card {
             background: var(--panel);
             border: 1px solid var(--panel-border);
-            border-top: 3px solid var(--border-highlight);
-            border-radius: 4px;
-            padding: 38px 32px;
+            border-top: 4px solid var(--border-highlight);
+            border-radius: 12px;
+            padding: 36px 32px;
             width: 100%;
-            max-width: 420px;
-            box-shadow: 0 16px 36px rgba(0,0,0,0.45);
+            max-width: 440px;
+            box-shadow: var(--shadow);
         }
         .header-meta {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            margin-bottom: 24px;
-            padding-bottom: 14px;
-            border-bottom: 1px solid #1e293b;
+            margin-bottom: 22px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid #e2e8f0;
         }
         .system-code {
             font-size: 10.5px;
@@ -118,98 +66,307 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         .tls-badge {
             font-size: 10px;
-            font-weight: 700;
-            color: #10b981;
-            background: rgba(16, 185, 129, 0.1);
-            border: 1px solid rgba(16, 185, 129, 0.3);
-            padding: 2px 7px;
-            border-radius: 2px;
+            font-weight: 800;
+            color: #15803d;
+            background: #f0fdf4;
+            border: 1px solid #bbf7d0;
+            padding: 3px 8px;
+            border-radius: 4px;
             letter-spacing: 0.05em;
+            text-transform: uppercase;
         }
         .brand-block {
             text-align: center;
-            margin-bottom: 28px;
+            margin-bottom: 24px;
+        }
+        .brand-logo-wrap {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .brand-logo-icon {
+            height: 38px;
+            width: auto;
+            object-fit: contain;
+        }
+        .brand-logo-wordmark {
+            height: 30px;
+            width: auto;
+            object-fit: contain;
         }
         .brand-title {
-            font-size: 18px;
-            font-weight: 800;
-            letter-spacing: 0.02em;
-            color: #ffffff;
-            margin-bottom: 4px;
+            font-size: 19px;
+            font-weight: 900;
+            letter-spacing: -0.01em;
+            color: var(--accent);
+            margin-bottom: 3px;
         }
         .brand-subtitle {
             font-size: 11px;
             color: var(--text-muted);
             letter-spacing: 0.06em;
             text-transform: uppercase;
+            font-weight: 700;
+        }
+        .notice-banner {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1e40af;
+            padding: 10px 14px;
+            border-radius: 6px;
+            font-size: 12px;
             font-weight: 600;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .notice-tag {
+            font-size: 9.5px;
+            font-weight: 800;
+            background: var(--accent);
+            color: #fff;
+            padding: 2px 6px;
+            border-radius: 3px;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
         }
         .form-group {
             margin-bottom: 18px;
+            text-align: left;
         }
         label {
             display: block;
-            font-size: 11px;
+            font-size: 11.5px;
             font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.06em;
+            letter-spacing: 0.05em;
             color: var(--text-muted);
             margin-bottom: 6px;
+        }
+        .input-wrap {
+            position: relative;
+            display: flex;
+            align-items: center;
         }
         .input-control {
             width: 100%;
             padding: 11px 14px;
             background: var(--input-bg);
-            border: 1px solid #334155;
-            border-radius: 3px;
-            color: #ffffff;
-            font-size: 13.5px;
+            border: 1.5px solid var(--input-border);
+            border-radius: 6px;
+            color: var(--text-main);
+            font-size: 14px;
+            font-weight: 500;
             outline: none;
             transition: border-color 0.15s, box-shadow 0.15s;
         }
         .input-control:focus {
-            border-color: var(--border-highlight);
-            box-shadow: 0 0 0 1px var(--border-highlight);
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px rgba(109,40,217,0.15);
+        }
+        .input-control::placeholder {
+            color: #94a3b8;
+            font-weight: 400;
+            font-size: 13px;
         }
         .btn-submit {
             width: 100%;
-            padding: 12px;
+            padding: 13px;
             background: var(--accent);
             color: #ffffff;
             border: none;
-            border-radius: 3px;
-            font-size: 12px;
+            border-radius: 6px;
+            font-size: 12.5px;
             font-weight: 800;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             cursor: pointer;
-            margin-top: 8px;
-            transition: background 0.15s, transform 0.1s;
+            margin-top: 6px;
+            transition: background 0.15s, transform 0.1s, box-shadow 0.15s;
+            box-shadow: 0 2px 8px rgba(109,40,217,0.25);
         }
         .btn-submit:hover {
             background: var(--accent-hover);
+            box-shadow: 0 4px 12px rgba(109,40,217,0.35);
         }
         .btn-submit:active {
             transform: scale(0.99);
         }
         .err-banner {
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid #ef4444;
-            color: #fca5a5;
-            padding: 10px 12px;
-            border-radius: 3px;
-            margin-bottom: 20px;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #b91c1c;
+            padding: 11px 14px;
+            border-radius: 6px;
             font-size: 12.5px;
             font-weight: 600;
+            margin-bottom: 20px;
+            line-height: 1.4;
         }
+
+        /* Divider & Google Section */
+        .auth-divider {
+            position: relative;
+            text-align: center;
+            margin: 22px 0 16px;
+        }
+        .auth-divider::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 50%;
+            width: 100%;
+            height: 1px;
+            background: #e2e8f0;
+        }
+        .auth-divider span {
+            position: relative;
+            background: #ffffff;
+            padding: 0 12px;
+            font-size: 10.5px;
+            font-weight: 800;
+            letter-spacing: 0.1em;
+            color: #64748b;
+            text-transform: uppercase;
+        }
+        .btn-google {
+            width: 100%;
+            padding: 11px 16px;
+            background: #ffffff;
+            border: 1.5px solid #cbd5e1;
+            border-radius: 6px;
+            color: #1e293b;
+            font-size: 13.5px;
+            font-weight: 700;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            transition: all 0.15s ease;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        }
+        .btn-google:hover {
+            background: #f8fafc;
+            border-color: #94a3b8;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.10);
+            transform: translateY(-1px);
+        }
+        .btn-google:active {
+            transform: scale(0.99);
+        }
+        .google-icon {
+            flex-shrink: 0;
+        }
+        .google-auth-note {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            color: #64748b;
+            margin-top: 10px;
+            line-height: 1.4;
+            text-align: left;
+        }
+        .google-auth-note svg {
+            color: var(--accent);
+            flex-shrink: 0;
+        }
+
+        /* OTP Screen */
+        .otp-verification-form {
+            text-align: center;
+        }
+        .otp-header {
+            margin-bottom: 20px;
+        }
+        .otp-icon {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            background: #f5f3ff;
+            color: var(--accent);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 10px;
+            border: 1px solid #ddd6fe;
+        }
+        .otp-title {
+            font-size: 15px;
+            font-weight: 800;
+            color: var(--text-main);
+            margin-bottom: 4px;
+        }
+        .otp-desc {
+            font-size: 12px;
+            color: var(--text-muted);
+            line-height: 1.4;
+        }
+        .otp-code-input {
+            letter-spacing: 8px;
+            text-align: center;
+            font-size: 22px;
+            font-weight: 900;
+            font-family: ui-monospace, Menlo, Consolas, monospace;
+            padding: 12px;
+            color: var(--accent);
+        }
+        .otp-actions {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-top: 14px;
+            gap: 10px;
+        }
+        .btn-secondary {
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            color: #334155;
+            padding: 8px 12px;
+            border-radius: 5px;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .btn-secondary:hover {
+            background: #e2e8f0;
+            color: #0f172a;
+        }
+        .btn-link {
+            background: none;
+            border: none;
+            color: var(--accent);
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: underline;
+            padding: 6px;
+        }
+        .btn-link:hover {
+            color: var(--accent-hover);
+        }
+
         .card-footer {
             margin-top: 26px;
             padding-top: 16px;
-            border-top: 1px solid #1e293b;
+            border-top: 1px solid #e2e8f0;
             text-align: center;
             font-size: 11px;
             color: #64748b;
             line-height: 1.5;
+        }
+        .card-footer a {
+            color: var(--accent);
+            text-decoration: none;
+            font-weight: 700;
+        }
+        .card-footer a:hover {
+            text-decoration: underline;
         }
     </style>
 </head>
@@ -217,33 +374,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="login-card">
         <div class="header-meta">
             <span class="system-code">MOMBASA-MALL // CLOUD-GW</span>
-            <span class="tls-badge">TLS ENCRYPTED</span>
+            <span class="tls-badge"><?= !empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off' ? 'TLS ENCRYPTED' : 'SECURE SESSION' ?></span>
         </div>
 
         <div class="brand-block">
+            <div class="brand-logo-wrap">
+                <img src="../assets/img/logo-icon.png" alt="Mombasa Mall" class="brand-logo-icon">
+                <img src="../assets/img/logo-wordmark.png" alt="Mombasa Mall" class="brand-logo-wordmark">
+            </div>
             <h1 class="brand-title">Remote Cloud Control</h1>
             <p class="brand-subtitle">Executive Command &amp; Property Mirror</p>
         </div>
 
-        <?php if (!empty($error)): ?>
-            <div class="err-banner"><?= htmlspecialchars($error) ?></div>
+        <?php if ($notice === 'logged_out'): ?>
+            <div class="notice-banner" style="background:#f0fdf4; border-color:#bbf7d0; color:#15803d;">
+                <span class="notice-tag" style="background:#16a34a;">SUCCESS</span>
+                <span>Logged out successfully.</span>
+            </div>
         <?php endif; ?>
 
-        <form method="POST" id="cloudLoginForm">
-            <div class="form-group">
-                <label for="cloudUser">Management Operator</label>
-                <input type="text" id="cloudUser" name="username" class="input-control" placeholder="Enter username" required autofocus autocomplete="username">
-            </div>
-            <div class="form-group">
-                <label for="cloudPass">Security Passphrase</label>
-                <input type="password" id="cloudPass" name="password" class="input-control" placeholder="••••••••" required autocomplete="current-password">
-            </div>
-            <button type="submit" class="btn-submit">Authenticate Cloud Access</button>
-        </form>
+        <?php $portalContext = 'cloud'; require __DIR__ . '/../includes/management_login_form.php'; ?>
 
         <div class="card-footer">
             Restricted Property Management Access.<br>
-            All remote queries and synchronization actions are audited.
+            All remote queries and synchronization actions are audited &bull; <a href="../index.php">Main Portal</a>
         </div>
     </div>
 </body>

@@ -8,6 +8,8 @@ function get_config(): array {
     $cfg=require __DIR__.'/../config/config.php';
     $cfg['db']=['host'=>'127.0.0.1','port'=>3308,'dbname'=>'mombasa_parking','charset'=>'utf8mb4','username'=>'root','password'=>'operations-test-local'];
     $cfg['security']['login_rate_directory']=$rateDirectory;
+    $cfg['security']['test_mail_directory']=$rateDirectory . '-mail';
+    $cfg['cloud_portal']['db']=$cfg['db'];
     return $cfg;
 }
 require_once __DIR__.'/../config/database.php';

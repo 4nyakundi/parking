@@ -498,10 +498,15 @@ async function toggleVehicleActive(id) {
 // --------------------------------------------------------------------
 // 5. USERS & ROLES
 // --------------------------------------------------------------------
+// 5. SECURITY PERSONNEL & GUARDS MANAGEMENT
+// --------------------------------------------------------------------
+let _allUsersCache = [];
+let _userRoleFilter = 'all';
+
 async function loadUsers() {
     const tbody = document.getElementById('usersTableBody');
     if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748b;">Loading user accounts...</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:28px; color:#64748b;">Loading personnel roster...</td></tr>`;
     }
 
     const json = await apiFetch('../api/admin/users.php?action=list');
@@ -509,87 +514,330 @@ async function loadUsers() {
     if (!tbody) return;
 
     if (!json.ok) { AdminTools.listError(tbody, json.error); return; }
-    if (!json.data || !Array.isArray(json.data) || json.data.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:30px; color:#64748b;">No users registered.</td></tr>`;
+    _allUsersCache = Array.isArray(json.data) ? json.data : [];
+
+    updateUsersKpisAndFilters();
+    renderUsersTable();
+}
+
+function updateUsersKpisAndFilters() {
+    const users = _allUsersCache;
+    const total = users.length;
+    const guards = users.filter(u => u.role === 'guard');
+    const activeGuards = guards.filter(u => u.is_active).length;
+    const onDutyGuards = guards.filter(u => u.on_duty).length;
+    const supervisors = users.filter(u => u.role === 'supervisor');
+    const admins = users.filter(u => u.role === 'admin');
+    const googleLinked = users.filter(u => Boolean(u.google_email)).length;
+
+    const elStaffTotal = document.getElementById('kpiStaffTotal');
+    if (elStaffTotal) elStaffTotal.textContent = total;
+
+    const elGuardsActive = document.getElementById('kpiGuardsActive');
+    if (elGuardsActive) elGuardsActive.textContent = activeGuards;
+
+    const elGuardsOnDuty = document.getElementById('kpiGuardsOnDuty');
+    if (elGuardsOnDuty) elGuardsOnDuty.textContent = `${onDutyGuards} on active shift`;
+
+    const elMgmtTotal = document.getElementById('kpiManagementTotal');
+    if (elMgmtTotal) elMgmtTotal.textContent = supervisors.length + admins.length;
+
+    const elGoogleLinked = document.getElementById('kpiGoogleLinked');
+    if (elGoogleLinked) elGoogleLinked.textContent = googleLinked;
+
+    const elCountAll = document.getElementById('countFilterAll');
+    if (elCountAll) elCountAll.textContent = total;
+
+    const elCountGuards = document.getElementById('countFilterGuards');
+    if (elCountGuards) elCountGuards.textContent = guards.length;
+
+    const elCountSup = document.getElementById('countFilterSupervisors');
+    if (elCountSup) elCountSup.textContent = supervisors.length;
+
+    const elCountAdm = document.getElementById('countFilterAdmins');
+    if (elCountAdm) elCountAdm.textContent = admins.length;
+}
+
+function setUserRoleFilter(role, btn) {
+    _userRoleFilter = role;
+    const group = document.getElementById('userRoleFilterGroup');
+    if (group) {
+        group.querySelectorAll('button').forEach(b => {
+            b.style.background = '#fff';
+            b.style.color = 'var(--text-sub)';
+            b.style.border = '1px solid var(--border)';
+        });
+        if (btn) {
+            btn.style.background = 'var(--blue)';
+            btn.style.color = '#fff';
+            btn.style.border = 'none';
+        }
+    }
+    renderUsersTable();
+}
+
+function filterUsersTable() {
+    renderUsersTable();
+}
+
+function renderUsersTable() {
+    const tbody = document.getElementById('usersTableBody');
+    if (!tbody) return;
+
+    const search = (document.getElementById('userSearchInput')?.value || '').toLowerCase().trim();
+    const statusFilter = document.getElementById('userStatusFilter')?.value || 'all';
+    const isAdmin = document.body.dataset.userRole === 'admin';
+
+    let filtered = _allUsersCache.filter(u => {
+        if (_userRoleFilter !== 'all' && u.role !== _userRoleFilter) return false;
+        if (statusFilter === 'active' && !u.is_active) return false;
+        if (statusFilter === 'inactive' && u.is_active) return false;
+        if (search) {
+            const name = (u.full_name || '').toLowerCase();
+            const user = (u.username || '').toLowerCase();
+            const phone = (u.phone || '').toLowerCase();
+            const rawPhone = (u.raw_phone || '').toLowerCase();
+            const google = (u.google_email || '').toLowerCase();
+            if (!name.includes(search) && !user.includes(search) && !phone.includes(search) && !rawPhone.includes(search) && !google.includes(search)) {
+                return false;
+            }
+        }
+        return true;
+    });
+
+    tbody.innerHTML = '';
+    if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:#64748b;">
+            No personnel found matching your filter.
+            <div style="margin-top:8px;"><button class="btn-primary" style="padding:4px 12px; font-size:12px;" onclick="openUserModal()">+ Register Personnel</button></div>
+        </td></tr>`;
         return;
     }
 
-    const isAdmin = document.body.dataset.userRole === 'admin';
-    tbody.innerHTML = '';
-    json.data.forEach(u => {
+    filtered.forEach(u => {
         const tr = document.createElement('tr');
-        const actionsHtml = (isAdmin || u.role === 'guard') ? `
-            <button class="btn-primary" style="padding:4px 10px; font-size:12px;" data-edit-user="${Number(u.id)}">Edit / PIN</button>
-            <button class="btn-primary ${u.is_active ? 'btn-danger' : 'btn-success'}" style="padding:4px 10px; font-size:12px; margin-left:4px;" onclick="toggleUserActive(${u.id})">
-                ${u.is_active ? 'Deactivate' : 'Activate'}
-            </button>
-        ` : `<span style="color:var(--text-mut); font-size:12px; font-weight:600;">Admin Managed</span>`;
+        const canManage = isAdmin || u.role === 'guard';
+
+        const roleBadge = u.role === 'admin'
+            ? `<span class="badge vip" style="font-size:11px;">&#9819; ADMIN</span>`
+            : (u.role === 'supervisor'
+                ? `<span class="badge" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; font-size:11px;">&#128100; SUPERVISOR</span>`
+                : `<span class="badge active" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a; font-size:11px;">&#128110; GUARD</span>`);
+
+        const initials = (u.full_name || 'U').split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
+
+        const authMethods = [];
+        if (u.role === 'guard') {
+            authMethods.push(u.has_pin
+                ? `<span class="badge" style="background:#ecfdf5; color:#065f46; font-size:10px;">✓ PIN Set</span>`
+                : `<span class="badge danger" style="font-size:10px;">! Missing PIN</span>`);
+        } else {
+            authMethods.push(u.has_password
+                ? `<span class="badge" style="background:#ecfdf5; color:#065f46; font-size:10px;">✓ Password Set</span>`
+                : `<span class="badge danger" style="font-size:10px;">! Password Missing</span>`);
+        }
+
+        if (u.google_email) {
+            authMethods.push(`<span class="badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; font-size:10px; display:inline-block; margin-top:2px;" title="Verified Google sign-in: ${escapeHtml(u.google_email)}">✓ Google: ${escapeHtml(u.google_email)}</span>`);
+        }
+
+        const dutyStatus = u.on_duty
+            ? `<span class="badge active" style="background:#dcfce7; color:#15803d; font-size:10.5px; font-weight:800; border:1px solid #bbf7d0;">● ON DUTY</span>`
+            : (u.is_active
+                ? `<span class="badge active" style="font-size:11px;">Active</span>`
+                : `<span class="badge danger" style="font-size:11px;">Inactive</span>`);
+
+        const actionsHtml = canManage ? `
+            <div style="display:flex; justify-content:flex-end; gap:6px;">
+                <button class="btn-primary" style="padding:4px 10px; font-size:12px;" data-edit-user="${Number(u.id)}">Edit</button>
+                <button class="btn-primary ${u.is_active ? 'btn-danger' : 'btn-success'}" style="padding:4px 10px; font-size:12px;" onclick="toggleUserActive(${u.id}, '${escapeHtml(u.full_name)}', ${u.is_active ? 1 : 0})">
+                    ${u.is_active ? 'Deactivate' : 'Activate'}
+                </button>
+            </div>
+        ` : `<div style="text-align:right;"><span style="color:var(--text-mut); font-size:12px; font-weight:600;">Admin Only</span></div>`;
 
         tr.innerHTML = `
-            <td><strong>${escapeHtml(u.full_name)}</strong></td>
-            <td>${u.username ? escapeHtml(u.username) : '<span style="color:#64748b;">(PIN only)</span>'}</td>
-            <td><span class="badge ${u.role === 'admin' ? 'vip' : 'active'}">${escapeHtml((u.role || 'GUARD').toUpperCase())}</span></td>
-            <td>${escapeHtml(u.phone || 'N/A')}</td>
-            <td>${u.is_active ? '<span class="badge active" style="font-size:11px;">Active</span>' : '<span class="badge danger" style="font-size:11px;">Inactive</span>'}</td>
-            <td>${escapeHtml(u.last_login_at || 'Never')}</td>
+            <td>
+                <div style="display:flex; align-items:center; gap:10px;">
+                    <div style="width:32px; height:32px; border-radius:50%; background:#e2e8f0; color:#334155; font-size:11px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0;">${initials}</div>
+                    <div>
+                        <strong style="color:var(--text-main); font-size:13.5px;">${escapeHtml(u.full_name)}</strong>
+                        <div style="font-size:11px; color:var(--text-sub);">${escapeHtml(u.phone || 'No phone recorded')}</div>
+                    </div>
+                </div>
+            </td>
+            <td>${roleBadge}</td>
+            <td>
+                ${u.username
+                    ? `<code style="background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:700; color:var(--blue); font-size:12px;">${escapeHtml(u.username)}</code>`
+                    : `<span style="color:#64748b; font-size:11.5px;">Tablet Keypad</span>`}
+            </td>
+            <td>${authMethods.join(' ')}</td>
+            <td>${dutyStatus}</td>
+            <td style="font-size:11.5px; color:var(--text-sub);">${escapeHtml(u.last_login_at || 'Never')}</td>
             <td>${actionsHtml}</td>
         `;
+
         tr.querySelector('[data-edit-user]')?.addEventListener('click', () => openUserModal(u));
         tbody.appendChild(tr);
     });
 }
 
+function onUserRoleChange() {
+    const role = document.getElementById('userRole').value;
+    const isGuard = role === 'guard';
+    const fieldUserPin = document.getElementById('fieldUserPin');
+    const fieldUserUsername = document.getElementById('fieldUserUsername');
+    const fieldUserPassword = document.getElementById('fieldUserPassword');
+    const fieldUserGoogle = document.getElementById('fieldUserGoogle');
+    const roleNotice = document.getElementById('roleNotice');
+
+    if (fieldUserPin) fieldUserPin.hidden = !isGuard;
+    if (fieldUserUsername) fieldUserUsername.hidden = isGuard;
+    if (fieldUserPassword) fieldUserPassword.hidden = isGuard;
+    if (fieldUserGoogle) fieldUserGoogle.hidden = isGuard;
+
+    if (roleNotice) {
+        if (isGuard) {
+            roleNotice.textContent = 'Guards sign in via 4–6 digit PIN on the tablet keypad at entry/exit gates.';
+        } else {
+            roleNotice.textContent = 'Management accounts sign in via web portal with username/password or verified Google, followed by 2-step email code.';
+        }
+    }
+}
+
+function toggleFieldVisibility(inputId, btn) {
+    const field = document.getElementById(inputId);
+    if (!field) return;
+    if (field.type === 'password') {
+        field.type = 'text';
+        if (btn) btn.textContent = 'HIDE';
+    } else {
+        field.type = 'password';
+        if (btn) btn.textContent = 'SHOW';
+    }
+}
+
 function openUserModal(u = null) {
-    document.getElementById('userId').value = u ? u.id : '0';
-    document.getElementById('userFullName').value = u ? u.full_name : '';
-    document.getElementById('userUsername').value = u ? u.username || '' : '';
-    document.getElementById('userRole').value = u ? u.role : 'guard';
-    document.getElementById('userPhone').value = u ? u.raw_phone || '' : '';
+    const isEdit = Boolean(u && u.id);
+    document.getElementById('userModalTitle').textContent = isEdit ? `Edit Staff: ${u.full_name}` : 'Register Guard / Management Staff';
+    document.getElementById('userId').value = isEdit ? u.id : '0';
+    document.getElementById('userFullName').value = isEdit ? u.full_name : '';
+    document.getElementById('userUsername').value = isEdit ? (u.username || '') : '';
+    document.getElementById('userRole').value = isEdit ? u.role : 'guard';
+    document.getElementById('userPhone').value = isEdit ? (u.raw_phone || '') : '';
     document.getElementById('userPin').value = '';
     document.getElementById('userPassword').value = '';
+    document.getElementById('userGoogleEmail').value = isEdit ? (u.google_email || '') : '';
+
+    const alertBox = document.getElementById('userModalAlert');
+    if (alertBox) {
+        alertBox.style.display = 'none';
+        alertBox.textContent = '';
+    }
 
     const supervisor = document.body.dataset.userRole !== 'admin';
     document.getElementById('userRole').disabled = supervisor;
     if (supervisor) document.getElementById('userRole').value = 'guard';
-    document.getElementById('userUsername').closest('div').hidden = supervisor;
-    document.getElementById('userPassword').closest('div').hidden = supervisor;
+
+    onUserRoleChange();
     document.getElementById('userModal').classList.add('open');
 }
 
 async function saveUser() {
-    const payload = {
-        id: document.getElementById('userId').value,
-        full_name: document.getElementById('userFullName').value,
-        username: document.getElementById('userUsername').value,
-        role: document.getElementById('userRole').value,
-        phone: document.getElementById('userPhone').value,
-        pin: document.getElementById('userPin').value,
-        password: document.getElementById('userPassword').value,
+    const alertBox = document.getElementById('userModalAlert');
+    const showAlert = (msg, isErr = true) => {
+        if (!alertBox) { alert(msg); return; }
+        alertBox.style.display = 'block';
+        alertBox.style.background = isErr ? '#fef2f2' : '#ecfdf5';
+        alertBox.style.color = isErr ? '#991b1b' : '#065f46';
+        alertBox.style.border = `1px solid ${isErr ? '#fca5a5' : '#a7f3d0'}`;
+        alertBox.textContent = msg;
     };
 
-    const json = await apiFetch('../api/admin/users.php?action=save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-    });
-    if (json.stale) return;
-    if (json.ok) {
-        closeAdminModal('userModal');
-        loadUsers();
-    } else {
-        alert(json.error || 'Failed to save user');
+    const id = document.getElementById('userId').value;
+    const fullName = document.getElementById('userFullName').value.trim();
+    const role = document.getElementById('userRole').value;
+    const username = document.getElementById('userUsername').value.trim();
+    const phone = document.getElementById('userPhone').value.trim();
+    const pin = document.getElementById('userPin').value.trim();
+    const password = document.getElementById('userPassword').value;
+    const googleEmail = document.getElementById('userGoogleEmail').value.trim();
+
+    if (!fullName) {
+        showAlert('Please enter the staff member\'s full name.');
+        document.getElementById('userFullName').focus();
+        return;
+    }
+
+    if (role === 'guard' && id === '0' && !pin) {
+        showAlert('Please enter a 4 to 6-digit PIN for this new guard.');
+        document.getElementById('userPin').focus();
+        return;
+    }
+
+    if (role !== 'guard' && !username) {
+        showAlert('Management accounts require a system username.');
+        document.getElementById('userUsername').focus();
+        return;
+    }
+
+    if (role !== 'guard' && id === '0' && !password) {
+        showAlert('Management accounts require an initial password (at least 12 characters).');
+        document.getElementById('userPassword').focus();
+        return;
+    }
+
+    const btn = document.getElementById('btnSaveUser');
+    const originalText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+
+    const payload = {
+        id,
+        full_name: fullName,
+        username,
+        role,
+        phone,
+        pin,
+        password,
+        google_email: googleEmail,
+    };
+
+    try {
+        const json = await apiFetch('../api/admin/users.php?action=save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (json.stale) return;
+        if (json.ok) {
+            closeAdminModal('userModal');
+            loadUsers();
+        } else {
+            showAlert(json.error || 'Failed to save staff account.');
+        }
+    } catch (err) {
+        showAlert('Network error while saving user. Please retry.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = originalText; }
     }
 }
 
-async function toggleUserActive(id) {
+async function toggleUserActive(id, name, isCurrentlyActive) {
+    const actionVerb = isCurrentlyActive ? 'deactivate' : 'activate';
+    if (!confirm(`Are you sure you want to ${actionVerb} ${name}?`)) return;
+
     const json = await apiFetch('../api/admin/users.php?action=toggle_active', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: id })
     });
     if (json.stale) return;
-    if (json.ok) loadUsers();
-    else alert(json.error || 'Failed to toggle status');
+    if (json.ok) {
+        loadUsers();
+    } else {
+        alert(json.error || 'Failed to toggle account status.');
+    }
 }
 
 // --------------------------------------------------------------------

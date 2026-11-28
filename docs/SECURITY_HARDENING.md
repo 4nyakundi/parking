@@ -58,4 +58,4 @@ Live verification confirmed that the dedicated signer is accepted, anonymous vis
 - `npm run test:firestore` expects the Firestore emulator at `127.0.0.1:8089` and uses the `demo-parking-security` project. It checks public intake and staff operations, rejects unauthorized/expired access, and never writes to the live Firebase database.
 - Apache checks verify sensitive paths return HTTP 403 while public JavaScript remains available.
 
-These changes do not implement the separately identified forced-password-change and session-revocation improvements.
+The follow-up account changes add forced password changes, session invalidation after credential resets, two-step email verification and an optional linked Google sign-in. See [account authentication and mail setup](SECURITY_AUTHENTICATION.md) for deployment requirements and verification.

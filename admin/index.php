@@ -109,6 +109,7 @@ $user = require_role(['supervisor', 'admin'], false);
                 <strong><?= htmlspecialchars($user['full_name']) ?></strong>
                 <span><?= strtoupper($user['role']) ?></span>
             </div>
+            <a href="security.php" style="font-size:12px;color:inherit">Account security</a>
             <a href="../api/auth/logout.php" class="btn-logout-sidebar" title="Logout">
                 <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             </a>
@@ -121,8 +122,9 @@ $user = require_role(['supervisor', 'admin'], false);
     <!-- Main Content Stage -->
     <main class="main-content">
         <header class="top-nav">
-            <div class="dashboard-heading" style="display:flex; align-items:center; gap:10px;">
+            <div class="dashboard-heading" style="display:flex; align-items:center; gap:12px;">
                 <button type="button" id="btnSidebarToggle" class="sidebar-toggle-btn" onclick="toggleSidebarMobile()" aria-label="Toggle menu">&#9776;</button>
+                <img src="../assets/img/logo-icon.png" alt="Mombasa Mall" style="height:28px; width:auto; object-fit:contain; flex-shrink:0;">
                 <h2 id="topNavTitle" style="font-size:18px; font-weight:800;"><?= $user['role'] === 'supervisor' ? 'Supervisor Control Center' : 'Administrative Control Center' ?></h2>
             </div>
             <div class="dashboard-actions" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
@@ -327,23 +329,67 @@ $user = require_role(['supervisor', 'admin'], false);
         <!-- ============================================================== -->
         <section id="sec-operations" class="section-content"><div class="table-card" style="padding:24px"><h3>Shifts, Overstays &amp; Incidents</h3><p>Review outstanding cases, approve extensions, and record shift handovers.</p><button class="btn-primary" onclick="ParkingOperations.open()">Open operations</button></div></section>
         <section id="sec-users" class="section-content">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
-                <p style="color:var(--text-sub);">Create and manage security guards (PIN login) and management users.</p>
-                <button class="btn-primary btn-success" onclick="openUserModal()">Add Guard / User</button>
-                <span class="admin-help">Supervisors manage guards; administrators manage all accounts.</span>
+            <!-- KPI Summary Cards -->
+            <div class="kpi-grid">
+                <div class="kpi-card accent-blue">
+                    <span class="kpi-title">Total Staff</span>
+                    <span class="kpi-val" id="kpiStaffTotal">0</span>
+                    <span class="kpi-sub">Registered personnel</span>
+                </div>
+                <div class="kpi-card accent-amber">
+                    <span class="kpi-title">Security Guards</span>
+                    <span class="kpi-val" id="kpiGuardsActive">0</span>
+                    <span class="kpi-sub" id="kpiGuardsOnDuty">0 on active shift</span>
+                </div>
+                <div class="kpi-card accent-green">
+                    <span class="kpi-title">Supervisors &amp; Admins</span>
+                    <span class="kpi-val" id="kpiManagementTotal">0</span>
+                    <span class="kpi-sub">Portal &amp; approval access</span>
+                </div>
+                <div class="kpi-card accent-blue">
+                    <span class="kpi-title">Verified Google Logins</span>
+                    <span class="kpi-val" id="kpiGoogleLinked">0</span>
+                    <span class="kpi-sub">Admin-authorized accounts</span>
+                </div>
             </div>
 
+            <!-- Table Card with Header, Filters & Search -->
             <div class="table-card">
+                <div class="table-header-bar" style="flex-wrap:wrap; gap:12px;">
+                    <div>
+                        <h3 style="margin:0 0 4px 0;">Security Personnel &amp; User Accounts</h3>
+                        <span style="font-size:12px; color:var(--text-sub);">Supervisors manage guards; administrators manage all staff and system accounts.</span>
+                    </div>
+                    <button class="btn-primary btn-success" onclick="openUserModal()">+ Add Guard / Staff</button>
+                </div>
+
+                <div class="filter-bar" style="padding:14px 18px 0 18px; margin-bottom:12px;">
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;" id="userRoleFilterGroup">
+                        <button type="button" class="btn-primary" style="padding:5px 12px; font-size:12px;" data-role-filter="all" onclick="setUserRoleFilter('all', this)">All Staff (<span id="countFilterAll">0</span>)</button>
+                        <button type="button" class="btn-primary" style="padding:5px 12px; font-size:12px; background:#fff; color:var(--text-sub); border:1px solid var(--border);" data-role-filter="guard" onclick="setUserRoleFilter('guard', this)">Guards (<span id="countFilterGuards">0</span>)</button>
+                        <button type="button" class="btn-primary" style="padding:5px 12px; font-size:12px; background:#fff; color:var(--text-sub); border:1px solid var(--border);" data-role-filter="supervisor" onclick="setUserRoleFilter('supervisor', this)">Supervisors (<span id="countFilterSupervisors">0</span>)</button>
+                        <button type="button" class="btn-primary" style="padding:5px 12px; font-size:12px; background:#fff; color:var(--text-sub); border:1px solid var(--border);" data-role-filter="admin" onclick="setUserRoleFilter('admin', this)">Admins (<span id="countFilterAdmins">0</span>)</button>
+                    </div>
+                    <div style="flex:1; min-width:220px; display:flex; gap:8px;">
+                        <input type="text" id="userSearchInput" class="filter-input" placeholder="Search by name, phone, username, or Google email..." style="width:100%;" oninput="filterUsersTable()">
+                        <select id="userStatusFilter" class="filter-input" style="width:140px;" onchange="filterUsersTable()">
+                            <option value="all">All Status</option>
+                            <option value="active">Active Only</option>
+                            <option value="inactive">Inactive Only</option>
+                        </select>
+                    </div>
+                </div>
+
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th>Name</th>
-                            <th>Username</th>
-                            <th>Role</th>
-                            <th>Phone</th>
-                            <th>Status</th>
-                            <th>Last Login</th>
-                            <th>Actions</th>
+                            <th>Staff Member</th>
+                            <th>Role &amp; Access</th>
+                            <th>Username / Identifier</th>
+                            <th>Authentication &amp; Methods</th>
+                            <th>Duty / Status</th>
+                            <th>Last Activity</th>
+                            <th style="text-align:right;">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="usersTableBody"></tbody>
@@ -793,27 +839,67 @@ $user = require_role(['supervisor', 'admin'], false);
 
     <!-- Modal: Add / Edit User -->
     <div id="userModal" class="admin-modal-overlay">
-        <div class="admin-modal">
+        <div class="admin-modal" style="max-width:540px;">
             <div class="modal-header">
-                <h3>Security User Account</h3>
+                <h3 id="userModalTitle">Security User Account</h3>
                 <button onclick="closeAdminModal('userModal')" style="background:none; border:none; color:#cbd5e1; font-size:24px; cursor:pointer;">&times;</button>
             </div>
+            <div id="userModalAlert" style="display:none; padding:10px 14px; margin-bottom:12px; border-radius:6px; font-size:13px; line-height:1.4;"></div>
             <input type="hidden" id="userId" value="0">
-            <div style="display:flex; flex-direction:column; gap:12px;">
-                <div><label>Full Name</label><input type="text" id="userFullName" class="filter-input" style="width:100%;"></div>
-                <div><label>Username (Supervisors/Admins only)</label><input type="text" id="userUsername" class="filter-input" style="width:100%;"></div>
+            <div style="display:flex; flex-direction:column; gap:13px;">
                 <div>
-                    <label>Role</label>
-                    <select id="userRole" class="filter-input" style="width:100%;">
-                        <option value="guard">Security Guard (PIN Keypad)</option>
-                        <option value="supervisor">Security Supervisor</option>
-                        <option value="admin">System Administrator</option>
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">Account Role *</label>
+                    <select id="userRole" class="filter-input" style="width:100%; font-weight:600;" onchange="onUserRoleChange()">
+                        <option value="guard">Security Guard (Tablet Station Keypad)</option>
+                        <option value="supervisor">Security Supervisor (Management Dashboard)</option>
+                        <option value="admin">System Administrator (Full Control)</option>
                     </select>
+                    <span id="roleNotice" style="display:block; font-size:11px; color:var(--text-sub); margin-top:4px;">Guards sign in via 4–6 digit PIN on the tablet keypad at entry/exit gates.</span>
                 </div>
-                <div><label>Phone Number</label><input type="tel" id="userPhone" class="filter-input" style="width:100%;"></div>
-                <div><label>4–6 Digit Guard PIN (For tablet keypad login)</label><input type="password" id="userPin" inputmode="numeric" minlength="4" maxlength="6" class="filter-input" style="width:100%;" placeholder="e.g. 1234"></div>
-                <div><label>Password (For supervisors & admins)</label><input type="password" id="userPassword" class="filter-input" style="width:100%;" placeholder="Leave blank to keep current"></div>
-                <button class="btn-primary btn-success" onclick="saveUser()">Save User Account</button>
+
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">Full Name *</label>
+                    <input type="text" id="userFullName" class="filter-input" style="width:100%;" placeholder="e.g. John Omondi">
+                </div>
+
+                <div id="fieldUserUsername">
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">System Username *</label>
+                    <input type="text" id="userUsername" class="filter-input" style="width:100%;" placeholder="e.g. jomondi" autocomplete="username">
+                </div>
+
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">Mobile Phone (Kenyan format)</label>
+                    <input type="tel" id="userPhone" class="filter-input" style="width:100%;" placeholder="e.g. 0712345678 or 254712345678">
+                </div>
+
+                <div id="fieldUserPin">
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">Guard Station PIN (4–6 Digits)</label>
+                    <div style="position:relative;">
+                        <input type="password" id="userPin" inputmode="numeric" minlength="4" maxlength="6" class="filter-input" style="width:100%; padding-right:55px;" placeholder="e.g. 4829">
+                        <button type="button" onclick="toggleFieldVisibility('userPin', this)" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; font-size:11px; font-weight:700; color:var(--blue); cursor:pointer;">SHOW</button>
+                    </div>
+                    <small style="color:var(--text-sub); display:block; margin-top:4px;">Guards tap this PIN on the tablet touch keypad to begin their shift.</small>
+                </div>
+
+                <div id="fieldUserPassword">
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">Dashboard Password</label>
+                    <div style="position:relative;">
+                        <input type="password" id="userPassword" class="filter-input" style="width:100%; padding-right:55px;" placeholder="Leave blank to keep existing password" autocomplete="new-password">
+                        <button type="button" onclick="toggleFieldVisibility('userPassword', this)" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; font-size:11px; font-weight:700; color:var(--blue); cursor:pointer;">SHOW</button>
+                    </div>
+                    <small style="color:var(--text-sub); display:block; margin-top:4px;">Minimum 12 characters. Administrative resets require a password change on next sign-in.</small>
+                </div>
+
+                <div id="fieldUserGoogle">
+                    <label style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:4px;">Verified Google Account (Email)</label>
+                    <input type="email" id="userGoogleEmail" class="filter-input" style="width:100%;" placeholder="e.g. staff.member@gmail.com">
+                    <small style="color:var(--text-sub); display:block; margin-top:4px;">When authorized by the administrator, this operator can sign in directly using Google.</small>
+                </div>
+
+                <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px;">
+                    <button type="button" class="btn-primary" style="background:#fff; color:var(--text-sub); border:1px solid var(--border);" onclick="closeAdminModal('userModal')">Cancel</button>
+                    <button type="button" class="btn-primary btn-success" id="btnSaveUser" onclick="saveUser()">Save Account</button>
+                </div>
             </div>
         </div>
     </div>

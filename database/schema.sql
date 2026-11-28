@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS `users` (
     `pin_hash` VARCHAR(255) NULL COMMENT 'Bcrypt hash of 4-digit PIN for guards',
     `password_hash` VARCHAR(255) NULL COMMENT 'Bcrypt hash for supervisor/admin login',
     `phone` VARCHAR(20) NULL,
+    `google_email` VARCHAR(150) NULL UNIQUE,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
     `must_change_password` TINYINT(1) NOT NULL DEFAULT 0,
     `last_login_at` DATETIME NULL,

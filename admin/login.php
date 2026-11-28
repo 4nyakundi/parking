@@ -1,11 +1,9 @@
 <?php
 /**
  * Mombasa Mall Basement Parking - Admin & Supervisor Login
- * Industrial High-Security Gateway
+ * Clean Light Executive Access Gateway
  */
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+require_once __DIR__ . '/../includes/session.php';
 
 // If already authenticated as supervisor or admin, proceed directly to dashboard
 if (!empty($_SESSION['user_id']) && in_array($_SESSION['role'] ?? '', ['supervisor', 'admin'], true)) {
@@ -23,17 +21,19 @@ $notice = $_GET['notice'] ?? '';
     <title>Facility Control Login — Mombasa Mall Parking</title>
     <style>
         :root {
-            --bg-base: #0b0f17;
-            --panel: #111827;
-            --panel-border: #1f293d;
-            --border-highlight: #0284c7;
-            --text-main: #f8fafc;
-            --text-muted: #94a3b8;
-            --accent: #0284c7;
-            --accent-hover: #0369a1;
-            --input-bg: #090e17;
-            --red: #ef4444;
-            --green: #10b981;
+            --bg-base: #f0f5fa;
+            --panel: #ffffff;
+            --panel-border: #b0cfec;
+            --border-highlight: #116FC7;
+            --text-main: #0d2b4e;
+            --text-muted: #5a7b9e;
+            --accent: #116FC7;
+            --accent-hover: #0d5ca8;
+            --input-bg: #ffffff;
+            --input-border: #b0cfec;
+            --red: #dc2626;
+            --green: #0a6b43;
+            --shadow: 0 8px 30px rgba(17,111,199,0.12), 0 1px 3px rgba(0,0,0,0.05);
         }
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
         body {
@@ -48,89 +48,108 @@ $notice = $_GET['notice'] ?? '';
         .login-card {
             background: var(--panel);
             border: 1px solid var(--panel-border);
-            border-top: 3px solid var(--border-highlight);
-            border-radius: 4px;
-            padding: 38px 32px;
+            border-top: 4px solid var(--border-highlight);
+            border-radius: 12px;
+            padding: 36px 32px;
             width: 100%;
-            max-width: 420px;
-            box-shadow: 0 16px 36px rgba(0,0,0,0.45);
+            max-width: 440px;
+            box-shadow: var(--shadow);
         }
         .header-meta {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            margin-bottom: 24px;
-            padding-bottom: 14px;
-            border-bottom: 1px solid #1e293b;
+            margin-bottom: 22px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid #e2e8f0;
         }
         .system-code {
             font-size: 10.5px;
             font-weight: 800;
             letter-spacing: 0.12em;
-            color: #38bdf8;
+            color: var(--accent);
             text-transform: uppercase;
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         }
         .sec-badge {
             font-size: 10px;
-            font-weight: 700;
-            color: var(--green);
-            background: rgba(16, 185, 129, 0.1);
-            border: 1px solid rgba(16, 185, 129, 0.3);
-            padding: 2px 7px;
-            border-radius: 2px;
+            font-weight: 800;
+            color: #15803d;
+            background: #f0fdf4;
+            border: 1px solid #bbf7d0;
+            padding: 3px 8px;
+            border-radius: 4px;
             letter-spacing: 0.05em;
+            text-transform: uppercase;
         }
         .brand-block {
             text-align: center;
-            margin-bottom: 26px;
+            margin-bottom: 24px;
+        }
+        .brand-logo-wrap {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .brand-logo-icon {
+            height: 38px;
+            width: auto;
+            object-fit: contain;
+        }
+        .brand-logo-wordmark {
+            height: 30px;
+            width: auto;
+            object-fit: contain;
         }
         .brand-title {
-            font-size: 18px;
-            font-weight: 800;
-            letter-spacing: 0.02em;
-            color: #ffffff;
-            margin-bottom: 4px;
+            font-size: 19px;
+            font-weight: 900;
+            letter-spacing: -0.01em;
+            color: var(--accent);
+            margin-bottom: 3px;
         }
         .brand-subtitle {
             font-size: 11px;
             color: var(--text-muted);
             letter-spacing: 0.06em;
             text-transform: uppercase;
-            font-weight: 600;
+            font-weight: 700;
         }
         .notice-banner {
-            background: rgba(2, 132, 199, 0.12);
-            border: 1px solid rgba(56, 189, 248, 0.3);
-            color: #7dd3fc;
-            padding: 9px 12px;
-            border-radius: 3px;
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1e40af;
+            padding: 10px 14px;
+            border-radius: 6px;
             font-size: 12px;
             font-weight: 600;
             margin-bottom: 20px;
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 10px;
         }
         .notice-tag {
             font-size: 9.5px;
             font-weight: 800;
-            background: #0284c7;
+            background: #116FC7;
             color: #fff;
-            padding: 2px 5px;
-            border-radius: 2px;
+            padding: 2px 6px;
+            border-radius: 3px;
             letter-spacing: 0.06em;
             text-transform: uppercase;
         }
         .form-group {
             margin-bottom: 18px;
+            text-align: left;
         }
         label {
             display: block;
-            font-size: 11px;
+            font-size: 11.5px;
             font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.06em;
+            letter-spacing: 0.05em;
             color: var(--text-muted);
             margin-bottom: 6px;
         }
@@ -143,82 +162,215 @@ $notice = $_GET['notice'] ?? '';
             width: 100%;
             padding: 11px 14px;
             background: var(--input-bg);
-            border: 1px solid #334155;
-            border-radius: 3px;
-            color: #ffffff;
-            font-size: 13.5px;
+            border: 1.5px solid var(--input-border);
+            border-radius: 6px;
+            color: var(--text-main);
+            font-size: 14px;
+            font-weight: 500;
             outline: none;
             transition: border-color 0.15s, box-shadow 0.15s;
         }
         .input-control:focus {
-            border-color: var(--border-highlight);
-            box-shadow: 0 0 0 1px var(--border-highlight);
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px rgba(17,111,199,0.15);
         }
-        .btn-toggle-pw {
-            position: absolute;
-            right: 10px;
-            background: none;
-            border: none;
-            color: var(--text-muted);
-            font-size: 10px;
-            font-weight: 800;
-            cursor: pointer;
-            padding: 4px 6px;
-            letter-spacing: 0.05em;
-        }
-        .btn-toggle-pw:hover {
-            color: #ffffff;
+        .input-control::placeholder {
+            color: #94a3b8;
+            font-weight: 400;
+            font-size: 13px;
         }
         .btn-submit {
             width: 100%;
-            padding: 12px;
+            padding: 13px;
             background: var(--accent);
             color: #ffffff;
             border: none;
-            border-radius: 3px;
-            font-size: 12px;
+            border-radius: 6px;
+            font-size: 12.5px;
             font-weight: 800;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             cursor: pointer;
-            margin-top: 8px;
-            transition: background 0.15s, transform 0.1s;
+            margin-top: 6px;
+            transition: background 0.15s, transform 0.1s, box-shadow 0.15s;
+            box-shadow: 0 2px 8px rgba(17,111,199,0.25);
         }
         .btn-submit:hover {
             background: var(--accent-hover);
+            box-shadow: 0 4px 12px rgba(17,111,199,0.35);
         }
         .btn-submit:active {
             transform: scale(0.99);
         }
-        .btn-submit:disabled {
-            opacity: 0.6;
-            cursor: not-allowed;
-        }
-        .error-msg {
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid var(--red);
-            color: #fca5a5;
-            padding: 10px 12px;
-            border-radius: 3px;
+        .err-banner {
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #b91c1c;
+            padding: 11px 14px;
+            border-radius: 6px;
             font-size: 12.5px;
             font-weight: 600;
             margin-bottom: 20px;
-            display: none;
             line-height: 1.4;
         }
+
+        /* Divider & Google Section */
+        .auth-divider {
+            position: relative;
+            text-align: center;
+            margin: 22px 0 16px;
+        }
+        .auth-divider::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 50%;
+            width: 100%;
+            height: 1px;
+            background: #e2e8f0;
+        }
+        .auth-divider span {
+            position: relative;
+            background: #ffffff;
+            padding: 0 12px;
+            font-size: 10.5px;
+            font-weight: 800;
+            letter-spacing: 0.1em;
+            color: #64748b;
+            text-transform: uppercase;
+        }
+        .btn-google {
+            width: 100%;
+            padding: 11px 16px;
+            background: #ffffff;
+            border: 1.5px solid #cbd5e1;
+            border-radius: 6px;
+            color: #1e293b;
+            font-size: 13.5px;
+            font-weight: 700;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            transition: all 0.15s ease;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        }
+        .btn-google:hover {
+            background: #f8fafc;
+            border-color: #94a3b8;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.10);
+            transform: translateY(-1px);
+        }
+        .btn-google:active {
+            transform: scale(0.99);
+        }
+        .google-icon {
+            flex-shrink: 0;
+        }
+        .google-auth-note {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            color: #64748b;
+            margin-top: 10px;
+            line-height: 1.4;
+            text-align: left;
+        }
+        .google-auth-note svg {
+            color: var(--accent);
+            flex-shrink: 0;
+        }
+
+        /* OTP Screen */
+        .otp-verification-form {
+            text-align: center;
+        }
+        .otp-header {
+            margin-bottom: 20px;
+        }
+        .otp-icon {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            background: #eff6ff;
+            color: var(--accent);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 10px;
+            border: 1px solid #bfdbfe;
+        }
+        .otp-title {
+            font-size: 15px;
+            font-weight: 800;
+            color: var(--text-main);
+            margin-bottom: 4px;
+        }
+        .otp-desc {
+            font-size: 12px;
+            color: var(--text-muted);
+            line-height: 1.4;
+        }
+        .otp-code-input {
+            letter-spacing: 8px;
+            text-align: center;
+            font-size: 22px;
+            font-weight: 900;
+            font-family: ui-monospace, Menlo, Consolas, monospace;
+            padding: 12px;
+            color: var(--accent);
+        }
+        .otp-actions {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-top: 14px;
+            gap: 10px;
+        }
+        .btn-secondary {
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            color: #334155;
+            padding: 8px 12px;
+            border-radius: 5px;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .btn-secondary:hover {
+            background: #e2e8f0;
+            color: #0f172a;
+        }
+        .btn-link {
+            background: none;
+            border: none;
+            color: var(--accent);
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: underline;
+            padding: 6px;
+        }
+        .btn-link:hover {
+            color: var(--accent-hover);
+        }
+
         .card-footer {
             margin-top: 26px;
             padding-top: 16px;
-            border-top: 1px solid #1e293b;
+            border-top: 1px solid #e2e8f0;
             text-align: center;
             font-size: 11px;
             color: #64748b;
             line-height: 1.5;
         }
         .card-footer a {
-            color: #38bdf8;
+            color: var(--accent);
             text-decoration: none;
-            font-weight: 600;
+            font-weight: 700;
         }
         .card-footer a:hover {
             text-decoration: underline;
@@ -229,12 +381,16 @@ $notice = $_GET['notice'] ?? '';
 
     <div class="login-card">
         <div class="header-meta">
-            <span class="system-code">MOMBASA-MALL // OPERATIONAL-GATEWAY</span>
+            <span class="system-code">MOMBASA-MALL // GATEWAY</span>
             <span class="sec-badge">RESTRICTED ACCESS</span>
         </div>
 
         <div class="brand-block">
-            <h1 class="brand-title">Control Center Login</h1>
+            <div class="brand-logo-wrap">
+                <img src="../assets/img/logo-icon.png" alt="Mombasa Mall" class="brand-logo-icon">
+                <img src="../assets/img/logo-wordmark.png" alt="Mombasa Mall" class="brand-logo-wordmark">
+            </div>
+            <h1 class="brand-title">Facility Control Center</h1>
             <p class="brand-subtitle">Supervisor &amp; Administrator Access</p>
         </div>
 
@@ -249,100 +405,19 @@ $notice = $_GET['notice'] ?? '';
                 <span>Session expired. Please re-authenticate to continue.</span>
             </div>
         <?php elseif ($notice === 'logged_out'): ?>
-            <div class="notice-banner" style="background:rgba(16,185,129,0.1); border-color:rgba(16,185,129,0.3); color:#86efac;">
-                <span class="notice-tag" style="background:#10b981;">SUCCESS</span>
+            <div class="notice-banner" style="background:#f0fdf4; border-color:#bbf7d0; color:#15803d;">
+                <span class="notice-tag" style="background:#16a34a;">SUCCESS</span>
                 <span>Logged out successfully.</span>
             </div>
         <?php endif; ?>
 
-        <div id="errorBox" class="error-msg"></div>
-
-        <form id="loginForm" onsubmit="return false;">
-            <div class="form-group">
-                <label for="username">Operator Identifier</label>
-                <input type="text" id="username" class="input-control" placeholder="Enter username" required autofocus autocomplete="username">
-            </div>
-
-            <div class="form-group">
-                <label for="password">Security Passphrase</label>
-                <div class="input-wrap">
-                    <input type="password" id="password" class="input-control" placeholder="••••••••" required autocomplete="current-password">
-                    <button type="button" class="btn-toggle-pw" onclick="togglePasswordVisibility()">SHOW</button>
-                </div>
-            </div>
-
-            <button type="submit" class="btn-submit" id="btnLogin">Authenticate Credentials</button>
-        </form>
+        <?php $portalContext = 'local'; require __DIR__ . '/../includes/management_login_form.php'; ?>
 
         <div class="card-footer">
             Security &amp; Facility Operations Personnel Only.<br>
-            Guard Tablet station available at <a href="../guard/">Guard Portal</a>.
+            Guard station available at <a href="../guard/">Guard Tablet Portal</a> &bull; <a href="../index.php">Main Portal</a>
         </div>
     </div>
 
-    <script>
-        function togglePasswordVisibility() {
-            const pw = document.getElementById('password');
-            const btn = document.querySelector('.btn-toggle-pw');
-            if (pw.type === 'password') {
-                pw.type = 'text';
-                btn.textContent = 'HIDE';
-            } else {
-                pw.type = 'password';
-                btn.textContent = 'SHOW';
-            }
-        }
-
-        document.getElementById('loginForm').addEventListener('submit', (e) => {
-            e.preventDefault();
-            const user = document.getElementById('username').value.trim();
-            const pass = document.getElementById('password').value;
-            submitLogin(user, pass);
-        });
-
-        async function submitLogin(user, pass) {
-            const btn = document.getElementById('btnLogin');
-            const errBox = document.getElementById('errorBox');
-            errBox.style.display = 'none';
-
-            if (!user || !pass) {
-                errBox.textContent = 'Please enter both username and password.';
-                errBox.style.display = 'block';
-                return;
-            }
-
-            btn.disabled = true;
-            btn.textContent = 'Authenticating...';
-
-            try {
-                const res = await fetch('../api/auth/login.php', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ type: 'password', username: user, password: pass })
-                });
-                const json = await res.json();
-
-                btn.disabled = false;
-                btn.textContent = 'Authenticate Credentials';
-
-                if (json.ok && json.data) {
-                    if (json.data.role === 'guard') {
-                        errBox.textContent = 'Security Guards must login using PIN at the Guard Tablet Station.';
-                        errBox.style.display = 'block';
-                        return;
-                    }
-                    window.location.href = 'index.php';
-                } else {
-                    errBox.textContent = json.error || 'Invalid credentials.';
-                    errBox.style.display = 'block';
-                }
-            } catch (err) {
-                btn.disabled = false;
-                btn.textContent = 'Authenticate Credentials';
-                errBox.textContent = 'Connection error. Ensure XAMPP Apache & MySQL are running.';
-                errBox.style.display = 'block';
-            }
-        }
-    </script>
 </body>
 </html>

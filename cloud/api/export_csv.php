@@ -4,18 +4,9 @@
  */
 declare(strict_types=1);
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-if (empty($_SESSION['cloud_user_id'])) {
-    http_response_code(403);
-    die('Unauthorized cloud session.');
-}
-
-$cfg = require __DIR__ . '/../config.cloud.php';
-$dbCfg = $cfg['db'];
-$dsn = "mysql:host={$dbCfg['host']};port={$dbCfg['port']};dbname={$dbCfg['dbname']};charset=utf8mb4";
-$pdo = new PDO($dsn, $dbCfg['username'], $dbCfg['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+require_once __DIR__ . '/../../includes/management_auth.php';
+security_require_cloud();
+$pdo = security_cloud_db();
 
 $filter = $_GET['status'] ?? 'all';
 $query = "SELECT * FROM cloud_parking_sessions";

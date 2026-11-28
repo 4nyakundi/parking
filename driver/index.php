@@ -742,6 +742,11 @@
         <img src="../assets/img/logo-wordmark.png" alt="Mombasa Mall" class="wm">
         <div class="divider-v"></div>
         <span class="sys-header-label">Basement Parking &mdash; Vehicle Self Sign-In</span>
+        <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+            <a href="../admin/login.php" style="color:#ffffff; text-decoration:none; font-size:10px; font-weight:800; background:rgba(255,255,255,0.18); border:1px solid rgba(255,255,255,0.30); padding:3px 9px; border-radius:4px; text-transform:uppercase; letter-spacing:0.06em; display:inline-flex; align-items:center; gap:4px;">
+                Staff Login &rarr;
+            </a>
+        </div>
     </header>
 
     <div class="main">
@@ -942,6 +947,7 @@
 
     <footer class="sys-footer">
         <div>Mombasa Mall Basement Parking &mdash; Jomo Kenyatta Avenue, Mombasa &mdash; Kenya Data Protection Act 2019 Compliant</div>
+        <div style="margin-top:6px;"><a href="../index.php?portal=1" style="color:var(--text-sub); text-decoration:none; font-weight:700;">&larr; Switch to Main Portal / Management Hub</a></div>
     </footer>
 
     <!-- Soft Driver Toast Alert -->

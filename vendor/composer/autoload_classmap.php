@@ -7,6 +7,14 @@ $baseDir = dirname($vendorDir);
 
 return array(
     'Composer\\InstalledVersions' => $vendorDir . '/composer/InstalledVersions.php',
+    'Firebase\\JWT\\BeforeValidException' => $vendorDir . '/firebase/php-jwt/src/BeforeValidException.php',
+    'Firebase\\JWT\\CachedKeySet' => $vendorDir . '/firebase/php-jwt/src/CachedKeySet.php',
+    'Firebase\\JWT\\ExpiredException' => $vendorDir . '/firebase/php-jwt/src/ExpiredException.php',
+    'Firebase\\JWT\\JWK' => $vendorDir . '/firebase/php-jwt/src/JWK.php',
+    'Firebase\\JWT\\JWT' => $vendorDir . '/firebase/php-jwt/src/JWT.php',
+    'Firebase\\JWT\\JWTExceptionWithPayloadInterface' => $vendorDir . '/firebase/php-jwt/src/JWTExceptionWithPayloadInterface.php',
+    'Firebase\\JWT\\Key' => $vendorDir . '/firebase/php-jwt/src/Key.php',
+    'Firebase\\JWT\\SignatureInvalidException' => $vendorDir . '/firebase/php-jwt/src/SignatureInvalidException.php',
     'Mike42\\Escpos\\CapabilityProfile' => $vendorDir . '/mike42/escpos-php/src/Mike42/Escpos/CapabilityProfile.php',
     'Mike42\\Escpos\\CodePage' => $vendorDir . '/mike42/escpos-php/src/Mike42/Escpos/CodePage.php',
     'Mike42\\Escpos\\Devices\\AuresCustomerDisplay' => $vendorDir . '/mike42/escpos-php/src/Mike42/Escpos/Devices/AuresCustomerDisplay.php',
@@ -84,4 +92,11 @@ return array(
     'Mike42\\GfxPhp\\Util\\LzwDecodeDictionary' => $vendorDir . '/mike42/gfx-php/src/Mike42/GfxPhp/Util/LzwDecodeDictionary.php',
     'Mike42\\GfxPhp\\Util\\LzwEncodeBuffer' => $vendorDir . '/mike42/gfx-php/src/Mike42/GfxPhp/Util/LzwEncodeBuffer.php',
     'Mike42\\GfxPhp\\Util\\LzwEncodeDictionary' => $vendorDir . '/mike42/gfx-php/src/Mike42/GfxPhp/Util/LzwEncodeDictionary.php',
+    'PHPMailer\\PHPMailer\\DSNConfigurator' => $vendorDir . '/phpmailer/phpmailer/src/DSNConfigurator.php',
+    'PHPMailer\\PHPMailer\\Exception' => $vendorDir . '/phpmailer/phpmailer/src/Exception.php',
+    'PHPMailer\\PHPMailer\\OAuth' => $vendorDir . '/phpmailer/phpmailer/src/OAuth.php',
+    'PHPMailer\\PHPMailer\\OAuthTokenProvider' => $vendorDir . '/phpmailer/phpmailer/src/OAuthTokenProvider.php',
+    'PHPMailer\\PHPMailer\\PHPMailer' => $vendorDir . '/phpmailer/phpmailer/src/PHPMailer.php',
+    'PHPMailer\\PHPMailer\\POP3' => $vendorDir . '/phpmailer/phpmailer/src/POP3.php',
+    'PHPMailer\\PHPMailer\\SMTP' => $vendorDir . '/phpmailer/phpmailer/src/SMTP.php',
 );

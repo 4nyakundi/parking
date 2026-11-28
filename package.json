@@ -7,7 +7,7 @@
     "doc": "docs"
   },
   "scripts": {
-    "test": "node scripts/test_admin_dashboard.cjs && node scripts/test_guard_dashboard.cjs && node scripts/test_guard_holding.cjs && node scripts/test_guard_profiles.cjs && node scripts/test_parking_alerts.cjs && node scripts/test_shift_followup.cjs && node scripts/test_firebase_bridge.cjs",
+    "test": "node scripts/test_admin_dashboard.cjs && node scripts/test_guard_dashboard.cjs && node scripts/test_guard_holding.cjs && node scripts/test_guard_profiles.cjs && node scripts/test_parking_alerts.cjs && node scripts/test_shift_followup.cjs && node scripts/test_firebase_bridge.cjs && node scripts/test_management_login.cjs",
     "test:firestore": "node scripts/test_firestore_rules.cjs"
   },
   "repository": {

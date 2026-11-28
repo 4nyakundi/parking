@@ -15,15 +15,14 @@ if ($user) {
 }
 
 if (session_status() === PHP_SESSION_ACTIVE) {
-    session_unset();
-    session_destroy();
+    security_clear_session();
 }
 
 $redirect = $_GET['redirect'] ?? '';
 $isAjax = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
     || (strpos($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json') !== false);
 
-if (!empty($redirect)) {
+if (!empty($redirect) && in_array($redirect, ['../admin/login.php', '../../admin/login.php', '../guard/', '../../guard/'], true)) {
     header('Location: ' . $redirect);
     exit;
 }

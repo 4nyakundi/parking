@@ -1,6 +1,7 @@
 # Environment and Local Config Overrides
 *.env.local
 config/secrets.local.php
+config/mail.local.php
 config/firebase-service-account*.json
 storage/security/*
 config/config.local.php

@@ -98,8 +98,8 @@ register_shutdown_function(function () use ($db, $case, $expected, $success, $se
     if (in_array($case, ['supervisor_pin', 'legacy_duplicate', 'wrong_pin', 'login_throttled', 'account_throttled'], true)) $good = $good && empty($_SESSION['user_id']) && (int)$db->query('SELECT COUNT(*) FROM parking_shifts')->fetchColumn() === 0;
     if ($case === 'wrong_pin') $good = $good && (int)$db->query("SELECT COUNT(*) FROM audit_log WHERE action='LOGIN_FAILED'")->fetchColumn() === 1;
     if ($case === 'guard_login') $good = $good && $_SESSION['user_id'] === 3 && !empty($_SESSION['parking_shift_id']);
-    if ($case === 'supervisor_login') $good = $good && $_SESSION['user_id'] === 2;
-    if ($case === 'admin_login') $good = $good && $_SESSION['user_id'] === 1;
+    if ($case === 'supervisor_login') $good = $good && !empty($json['mfa_required']) && empty($_SESSION['user_id']) && $_SESSION['pending_auth']['id'] === 2;
+    if ($case === 'admin_login') $good = $good && !empty($json['mfa_required']) && empty($_SESSION['user_id']) && $_SESSION['pending_auth']['id'] === 1;
     if ($case === 'change_pin') $good = $good && password_verify('729041', $db->query('SELECT pin_hash FROM users WHERE id=3')->fetchColumn());
     if (in_array($case, ['duplicate_pin', 'pin_csrf', 'pin_get'], true)) $good = $good && password_verify('123456', $db->query('SELECT pin_hash FROM users WHERE id=3')->fetchColumn());
     if ($case === 'public_plates') {
@@ -113,10 +113,14 @@ register_shutdown_function(function () use ($db, $case, $expected, $success, $se
     foreach (array_unique([$sessionPath, $current]) as $file) if (is_file($file)) unlink($file);
     $rateDirectory = get_config()['security']['login_rate_directory'] ?? null;
     if ($rateDirectory && is_dir($rateDirectory)) {
-        foreach (glob($rateDirectory . '/*.json') ?: [] as $file) unlink($file);
+        foreach (glob($rateDirectory . '/*') ?: [] as $file) if (is_file($file)) unlink($file);
         rmdir($rateDirectory);
     }
+    $mailDirectory = get_config()['security']['test_mail_directory'] ?? null;
+    if ($mailDirectory && is_dir($mailDirectory)) { foreach (glob($mailDirectory . '/*') ?: [] as $file) unlink($file); rmdir($mailDirectory); }
     echo ($good ? 'PASS: ' : 'FAIL: ') . $case . ' with temporary tables' . PHP_EOL;
     if (!$good) { echo 'Status ' . $status . ': ' . substr($output, 0, 800) . PHP_EOL; exit(1); }
 });
+require_once __DIR__ . '/security_test_session.php';
+security_test_stamp_session($db);
 require __DIR__ . '/../api/' . $endpoint;

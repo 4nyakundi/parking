@@ -5,7 +5,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(403); exit; }
 require_once __DIR__ . '/../config/database.php';
 $username = trim((string)(getenv('PARKING_INITIAL_ADMIN_USERNAME') ?: 'admin'));
 $password = (string)getenv('PARKING_INITIAL_ADMIN_PASSWORD');
-if (strlen($password) < 12 || strlen($password) > 72 || $username === '' || mb_strlen($username) > 50) {
+if (mb_strlen($password) < 12 || strlen($password) > 72 || $username === '' || mb_strlen($username) > 50) {
     fwrite(STDERR, "Set PARKING_INITIAL_ADMIN_PASSWORD to a unique 12–72 character password and optionally PARKING_INITIAL_ADMIN_USERNAME.\n");
     exit(1);
 }

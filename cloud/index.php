@@ -6,25 +6,10 @@
 
 declare(strict_types=1);
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-if (empty($_SESSION['cloud_user_id'])) {
-    header('Location: login.php');
-    exit;
-}
-
+require_once __DIR__ . '/../includes/management_auth.php';
+$cloudUser = security_require_cloud(false);
 $cfg = require __DIR__ . '/config.cloud.php';
-$dbCfg = $cfg['db'];
-
-$dsn = "mysql:host={$dbCfg['host']};port={$dbCfg['port']};dbname={$dbCfg['dbname']};charset=utf8mb4";
-$pdo = new PDO($dsn, $dbCfg['username'], $dbCfg['password'], [
-    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-]);
-
-require_once __DIR__ . '/schema_init.php';
-ensure_cloud_schema($pdo);
+$pdo = security_cloud_db();
 
 // 1. Fetch Edge Heartbeat & Check Online Status
 $hbStmt = $pdo->query('
@@ -200,12 +185,13 @@ try {
          ================================================================ -->
     <header class="top-bar">
         <div class="brand-badge">
-            <div class="icon">
-                <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-            </div>
+            <img src="../assets/img/logo-icon.png" alt="Mombasa Mall" style="height:38px; width:auto; object-fit:contain; flex-shrink:0;">
+            <div style="width:1px; height:28px; background:var(--border); margin:0 4px;"></div>
+            <img src="../assets/img/logo-wordmark.png" alt="Mombasa Mall" style="height:26px; width:auto; object-fit:contain; flex-shrink:0;">
+            <div style="width:1px; height:28px; background:var(--border); margin:0 4px;"></div>
             <div>
-                <h1 style="font-size:18px; font-weight:800; letter-spacing:0.02em;">Mombasa Mall Executive Cloud Center</h1>
-                <p style="font-size:11.5px; color:var(--text-sub); font-weight:600; text-transform:uppercase; letter-spacing:0.05em;">
+                <h1 style="font-size:17px; font-weight:800; letter-spacing:0.01em; color:var(--text); line-height:1.2;">Executive Cloud Center</h1>
+                <p style="font-size:11px; color:var(--text-sub); font-weight:700; text-transform:uppercase; letter-spacing:0.05em;">
                     Remote Facility Mirror &bull; Edge Gateway: <?= htmlspecialchars($edgeIp) ?>
                 </p>
             </div>
@@ -245,6 +231,7 @@ try {
             </button>
 
             <!-- Logout -->
+            <a href="security.php" class="btn btn-toggle" style="text-decoration:none">Account security</a>
             <a href="login.php?logout=1" class="btn btn-toggle" style="text-decoration:none; color:var(--red);">
                 Logout
             </a>
@@ -1048,7 +1035,7 @@ try {
 
             showCloudToast('Initiating data synchronization with on-premise Edge PC...');
             try {
-                const res = await fetch('api/trigger_sync.php');
+                const res = await fetch('api/trigger_sync.php', {method:'POST', headers:{'X-CSRF-Token': <?= json_encode(csrf_token()) ?>}});
                 const json = await res.json();
                 if (json && json.ok) {
                     showCloudToast(`Synchronization successful. ${json.message || 'Records are in parity.'}`);

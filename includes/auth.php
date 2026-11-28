@@ -6,10 +6,8 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config/database.php';
-
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+require_once __DIR__ . '/session.php';
+require_once __DIR__ . '/account_security.php';
 
 function current_user(): ?array
 {
@@ -22,6 +20,7 @@ function current_user(): ?array
         'full_name' => $_SESSION['full_name'] ?? '',
         'role'      => $_SESSION['role'] ?? 'guard',
         'phone'     => $_SESSION['phone'] ?? '',
+        'must_change_password' => (bool)($_SESSION['must_change_password'] ?? false),
     ];
 }
 
@@ -30,20 +29,24 @@ function is_authenticated(): bool
     return !empty($_SESSION['user_id']);
 }
 
-function require_auth(bool $apiMode = true): array
+function require_auth(bool $apiMode = true, bool $allowPasswordChange = false): array
 {
     $user = current_user();
     if ($user) {
         // Account changes take effect on the next request, including existing sessions.
         try {
-            $check = get_db()->prepare('SELECT id, username, full_name, role, phone, is_active FROM users WHERE id = ?');
+            $check = get_db()->prepare('SELECT * FROM users WHERE id = ?');
             $check->execute([$user['id']]);
             $account = $check->fetch();
-            if (!$account || !$account['is_active']) {
-                $_SESSION = [];
+            if (!$account || !$account['is_active'] || empty($_SESSION['auth_stamp'])
+                || !hash_equals(security_account_stamp($account), $_SESSION['auth_stamp'])
+                || (in_array($account['role'], ['admin','supervisor'], true) && empty($_SESSION['mfa_verified']))
+                || ($_SESSION['authenticated_at'] ?? 0) + 28800 <= time()) {
+                security_clear_session();
                 $user = null;
             } else {
                 foreach (['username','full_name','role','phone'] as $key) $_SESSION[$key] = $account[$key];
+                $_SESSION['must_change_password'] = security_must_change_password($account, 'local');
                 $user = current_user();
             }
         } catch (Throwable $e) {
@@ -73,11 +76,10 @@ function require_auth(bool $apiMode = true): array
     }
 
     // Check idle timeout (15 mins for guards)
-    $config = require __DIR__ . '/../config/config.php';
-    $idleLimit = $config['security']['guard_idle_timeout'] ?? 900;
-    if (isset($_SESSION['last_activity']) && (time() - $_SESSION['last_activity'] > $idleLimit) && $user['role'] === 'guard') {
-        session_unset();
-        session_destroy();
+    $config = get_config();
+    $idleLimit = $user['role'] === 'guard' ? ($config['security']['guard_idle_timeout'] ?? 900) : 900;
+    if (time() - ($_SESSION['last_activity'] ?? 0) > $idleLimit) {
+        security_clear_session();
         if ($apiMode) {
             http_response_code(401);
             header('Content-Type: application/json; charset=utf-8');
@@ -93,6 +95,14 @@ function require_auth(bool $apiMode = true): array
     }
 
     $_SESSION['last_activity'] = time();
+    if (!$allowPasswordChange && !empty($_SESSION['must_change_password'])) {
+        if ($apiMode) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'must_change_password' => true, 'error' => 'Change your temporary password before continuing.']);
+        } else { header('Location: ' . rtrim($config['app']['base_url'], '/') . '/admin/security.php'); }
+        exit;
+    }
     return $user;
 }
 
