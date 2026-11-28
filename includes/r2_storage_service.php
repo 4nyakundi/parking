@@ -376,7 +376,7 @@ class R2StorageService
         $body = curl_exec($ch);
         $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError = curl_error($ch);
-        curl_close($ch);
+        unset($ch);
 
         if ($httpCode < 200 || $httpCode >= 300) {
             $detail = $curlError !== '' ? $curlError : trim(substr((string)$body, 0, 300));

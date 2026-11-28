@@ -42,18 +42,28 @@ if (!function_exists('create_cloud_pdo')) {
             PDO::ATTR_TIMEOUT            => $timeout,
         ];
 
-        if (defined('PDO::MYSQL_ATTR_INIT_COMMAND')) {
-            $options[PDO::MYSQL_ATTR_INIT_COMMAND] = 'SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci';
+        $initCmdConst = class_exists('Pdo\\Mysql') && defined('Pdo\\Mysql::ATTR_INIT_COMMAND')
+            ? constant('Pdo\\Mysql::ATTR_INIT_COMMAND')
+            : (defined('PDO::MYSQL_ATTR_INIT_COMMAND') ? PDO::MYSQL_ATTR_INIT_COMMAND : null);
+        if ($initCmdConst !== null) {
+            $options[$initCmdConst] = 'SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci';
         }
 
         $sslMode = strtolower(trim((string)($dbCfg['ssl_mode'] ?? 'disabled')));
         $sslCa = trim((string)($dbCfg['ssl_ca'] ?? ''));
         if ($sslMode !== '' && $sslMode !== 'disabled' && $sslMode !== 'off') {
-            if ($sslCa !== '' && is_file($sslCa) && defined('PDO::MYSQL_ATTR_SSL_CA')) {
-                $options[PDO::MYSQL_ATTR_SSL_CA] = $sslCa;
+            $sslCaConst = class_exists('Pdo\\Mysql') && defined('Pdo\\Mysql::ATTR_SSL_CA')
+                ? constant('Pdo\\Mysql::ATTR_SSL_CA')
+                : (defined('PDO::MYSQL_ATTR_SSL_CA') ? PDO::MYSQL_ATTR_SSL_CA : null);
+            $sslVerifyConst = class_exists('Pdo\\Mysql') && defined('Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT')
+                ? constant('Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT')
+                : (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT') ? PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT : null);
+
+            if ($sslCa !== '' && is_file($sslCa) && $sslCaConst !== null) {
+                $options[$sslCaConst] = $sslCa;
             }
-            if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
-                $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = in_array($sslMode, ['verify_ca', 'verify_identity', 'strict'], true);
+            if ($sslVerifyConst !== null) {
+                $options[$sslVerifyConst] = in_array($sslMode, ['verify_ca', 'verify_identity', 'strict'], true);
             }
         }
 

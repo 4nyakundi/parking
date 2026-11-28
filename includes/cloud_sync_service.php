@@ -608,7 +608,7 @@ class CloudSyncService
                 $response = curl_exec($ch);
                 $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
                 $curlError = curl_error($ch);
-                curl_close($ch);
+                unset($ch);
 
                 $responseData = is_string($response) ? json_decode($response, true) : null;
                 $httpSuccess = $httpCode >= 200 && $httpCode < 300 && !empty($responseData['ok']);
