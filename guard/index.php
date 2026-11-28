@@ -11,6 +11,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Guard Station — Mombasa Mall Basement Parking</title>
+    <link rel="icon" type="image/png" href="../assets/img/logo-icon.png">
     <link rel="stylesheet" href="css/guard.css">
     <link rel="stylesheet" href="css/guard-dashboard.css?v=<?= filemtime(__DIR__ . '/css/guard-dashboard.css') ?>">
 <link rel="stylesheet" href="../assets/css/parking-operations.css?v=<?= filemtime(__DIR__.'/../assets/css/parking-operations.css') ?>">
