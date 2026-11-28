@@ -85,6 +85,11 @@ try {
     $googleOutbox = json_decode(file_get_contents(get_config()['security']['test_mail_directory'] . '/last.json'), true);
     mfa_check($googleResult['recipients'] === ['mombasamall01@gmail.com'], 'Google login returns assigned Google email as recipient');
     mfa_check($googleOutbox['to'] === ['mombasamall01@gmail.com'], 'Google login routes OTP exclusively to the assigned Google account');
+    security_state('profile:local:2', function (&$profile) { $profile['google_email'] = 'supervisor.otp@gmail.com'; });
+    security_state('otp:local:2', function (&$state) { $state['sent_at'] = 0; });
+    $pwdWithGmail = security_begin_otp(mfa_account($db, 2), 'local', 'password');
+    $pwdGmailOutbox = json_decode(file_get_contents(get_config()['security']['test_mail_directory'] . '/last.json'), true);
+    mfa_check($pwdWithGmail['recipients'] === ['supervisor.otp@gmail.com'] && $pwdGmailOutbox['to'] === ['supervisor.otp@gmail.com'], 'Password login routes OTP directly to the account assigned Gmail when configured');
     $email = security_otp_email('123456', 'cloud', '<script>unsafe</script>');
     mfa_check(!str_contains($email['html'], '<script>') && str_contains($email['subject'], 'Cloud Management'), 'The cloud email template escapes display names and identifies the portal');
     security_state('otp:local:1', function (&$state) { $state['sent_at'] = 0; });

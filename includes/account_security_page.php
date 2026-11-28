@@ -8,6 +8,11 @@ $db = security_context_db($portalContext);
 $account = security_account($db, $portalContext, (int)$user['id']);
 $forced = security_must_change_password($account, $portalContext);
 $profile = security_profile($portalContext, (int)$user['id']);
+$canManageUsers = !$forced && (
+    ($portalContext === 'local' && ($user['role'] ?? '') === 'admin')
+    || ($portalContext === 'cloud' && ($user['role'] ?? '') === 'management')
+);
+$ownGoogleEmail = strtolower(trim((string)($account['google_email'] ?? $profile['google_email'] ?? '')));
 $title = $portalContext === 'cloud' ? 'Cloud Executive Account Security' : 'Facility Admin Account Security';
 $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 ?>
@@ -26,6 +31,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             --border-l: #d0e5f5;
             --blue: #116FC7;
             --blue-hover: #0d5ca8;
+            --purple: #6d28d9;
             --text-main: #0d2b4e;
             --text-sub: #2e5c8a;
             --text-mut: #6b92b8;
@@ -49,7 +55,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
         }
         main {
             width: 100%;
-            max-width: 660px;
+            max-width: <?= $canManageUsers ? '860px' : '660px' ?>;
         }
         .header-card {
             background: var(--card);
@@ -63,6 +69,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             align-items: center;
             justify-content: space-between;
             gap: 16px;
+            flex-wrap: wrap;
         }
         .brand-wrap {
             display: flex;
@@ -105,6 +112,9 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             margin-bottom: 20px;
             box-shadow: var(--shadow);
         }
+        .sec-card.admin-users-card {
+            border-top: 3px solid var(--purple);
+        }
         .sec-card h2 {
             font-size: 16px;
             font-weight: 800;
@@ -113,6 +123,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             display: flex;
             align-items: center;
             gap: 8px;
+            flex-wrap: wrap;
         }
         .sec-card-desc {
             font-size: 12.5px;
@@ -121,33 +132,89 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             line-height: 1.5;
         }
 
+        .form-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px;
+        }
         .form-group {
             margin-bottom: 16px;
         }
+        .form-grid .form-group {
+            margin-bottom: 0;
+        }
+        .form-group.full {
+            grid-column: 1 / -1;
+        }
         label {
             display: block;
-            font-size: 11.5px;
+            font-size: 11px;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.05em;
             color: var(--text-sub);
             margin-bottom: 6px;
         }
-        input {
+        input, select {
             width: 100%;
-            padding: 11px 14px;
+            padding: 10px 13px;
             background: #ffffff;
             border: 1.5px solid var(--border);
             border-radius: 6px;
-            font-size: 14px;
+            font-size: 13.5px;
             color: var(--text-main);
             font-family: inherit;
             outline: none;
             transition: border-color 0.15s, box-shadow 0.15s;
         }
-        input:focus {
+        input:focus, select:focus {
             border-color: var(--blue);
             box-shadow: 0 0 0 3px rgba(17,111,199,0.15);
+        }
+        .field-hint {
+            font-size: 11.5px;
+            color: var(--text-mut);
+            margin-top: 5px;
+            line-height: 1.4;
+        }
+        .pw-row {
+            display: flex;
+            gap: 8px;
+            align-items: stretch;
+        }
+        .pw-row input { flex: 1; }
+        .btn-mini {
+            background: #f1f5f9;
+            border: 1.5px solid var(--border);
+            color: var(--text-sub);
+            border-radius: 6px;
+            padding: 0 12px;
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.15s;
+        }
+        .btn-mini:hover { background: #e0f2fe; border-color: var(--blue); color: var(--blue); }
+        .check-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12.5px;
+            color: var(--text-sub);
+            font-weight: 600;
+            margin-top: 2px;
+            cursor: pointer;
+            text-transform: none;
+            letter-spacing: 0;
+        }
+        .check-row input[type=checkbox] {
+            width: 16px;
+            height: 16px;
+            accent-color: var(--blue);
+            cursor: pointer;
         }
 
         .btn-action, button[type=submit] {
@@ -181,6 +248,16 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
         .btn-action.secondary:hover {
             background: #fef2f2;
         }
+        .btn-action.neutral {
+            background: #f8fafc;
+            color: var(--text-sub);
+            border: 1px solid var(--border);
+            box-shadow: none;
+        }
+        .btn-action.neutral:hover {
+            background: #eef5fc;
+            border-color: var(--blue);
+        }
         .btn-action.google {
             background: #ffffff;
             color: #1e293b;
@@ -213,7 +290,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             border: 1px solid #fde68a;
         }
 
-        #securityMessage {
+        #securityMessage, #managedUsersMsg {
             padding: 12px 16px;
             background: #eff6ff;
             border: 1px solid #bfdbfe;
@@ -221,8 +298,18 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             border-radius: 6px;
             font-size: 12.5px;
             font-weight: 600;
-            margin-bottom: 18px;
+            margin-bottom: 16px;
             line-height: 1.4;
+        }
+        #securityMessage.err, #managedUsersMsg.err {
+            background: #fef2f2;
+            border-color: #fecaca;
+            color: #b91c1c;
+        }
+        #securityMessage.ok, #managedUsersMsg.ok {
+            background: #f0fdf4;
+            border-color: #bbf7d0;
+            color: #15803d;
         }
         #forcedNotice {
             padding: 12px 16px;
@@ -235,10 +322,126 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             margin-bottom: 18px;
             line-height: 1.4;
         }
+
+        /* Managed Users Form & Table */
+        .user-form-box {
+            background: #f8fbff;
+            border: 1px solid var(--border-l);
+            border-radius: 8px;
+            padding: 18px;
+            margin-bottom: 20px;
+        }
+        .user-form-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 14px;
+            gap: 10px;
+        }
+        .mode-pill {
+            font-size: 10.5px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            padding: 3px 9px;
+            border-radius: 4px;
+            background: #ede9fe;
+            color: var(--purple);
+            border: 1px solid #ddd6fe;
+        }
+        .scope-tabs {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
+        }
+        .scope-tab {
+            background: #f1f5f9;
+            border: 1px solid var(--border);
+            color: var(--text-sub);
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 11.5px;
+            font-weight: 800;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .scope-tab.active {
+            background: var(--blue);
+            border-color: var(--blue);
+            color: #ffffff;
+        }
+        .table-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--border-l);
+            border-radius: 8px;
+        }
+        table.users-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+        }
+        table.users-table th {
+            text-align: left;
+            background: #f5f9fe;
+            color: var(--text-mut);
+            font-size: 10px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border-l);
+        }
+        table.users-table td {
+            padding: 11px 12px;
+            border-bottom: 1px solid #edf2f7;
+            vertical-align: middle;
+        }
+        table.users-table tr:last-child td { border-bottom: none; }
+        .badge {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            white-space: nowrap;
+        }
+        .badge.cloud { background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe; }
+        .badge.local { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+        .badge.active { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+        .badge.disabled { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        .badge.otp { background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; }
+        .badge.warn { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+        .row-actions {
+            display: flex;
+            gap: 6px;
+            justify-content: flex-end;
+            flex-wrap: wrap;
+        }
+        .btn-row {
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            border: 1px solid var(--border);
+            background: #ffffff;
+            color: var(--text-sub);
+            transition: all 0.15s;
+        }
+        .btn-row:hover { border-color: var(--blue); color: var(--blue); background: #eff6ff; }
+        .btn-row.danger { color: #b91c1c; border-color: #fca5a5; }
+        .btn-row.danger:hover { background: #fef2f2; }
+        .btn-row.restore { color: #15803d; border-color: #86efac; }
+        .btn-row.restore:hover { background: #f0fdf4; }
+
         .nav-links {
             display: flex;
             gap: 12px;
             margin-top: 10px;
+            flex-wrap: wrap;
         }
         .nav-links a {
             color: var(--blue);
@@ -248,6 +451,12 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
         }
         .nav-links a:hover {
             text-decoration: underline;
+        }
+
+        @media (max-width: 640px) {
+            .form-grid { grid-template-columns: 1fr; }
+            .pw-row { flex-wrap: wrap; }
+            .btn-mini { padding: 8px 12px; }
         }
     </style>
 </head>
@@ -278,9 +487,122 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
 
         <div id="securityMessage" role="status" hidden></div>
 
+        <?php if ($canManageUsers): ?>
+        <!-- Admin Cloud & System Users Management Card -->
+        <section class="sec-card admin-users-card" id="managedUsersSection">
+            <h2>
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="2.2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                Cloud &amp; System User Access Management
+            </h2>
+            <p class="sec-card-desc">
+                Create and manage Cloud Executive and Management accounts with a system password and an authorized Gmail address.
+                Each user can sign in using either their password or <strong>Sign in with Google</strong>, and their 6-digit login OTP code is sent directly to their assigned Gmail account.
+            </p>
+
+            <div id="managedUsersMsg" role="status" hidden></div>
+
+            <div class="user-form-box">
+                <div class="user-form-head">
+                    <strong id="muFormTitle" style="font-size:13.5px; color:var(--text-main);">Add New Cloud / System User</strong>
+                    <span class="mode-pill" id="muModeBadge">New Account</span>
+                </div>
+
+                <form id="managedUserForm">
+                    <input type="hidden" id="muId" value="0">
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label for="muScope">Portal Access</label>
+                            <select id="muScope" <?= $portalContext === 'cloud' ? 'disabled' : '' ?>>
+                                <option value="cloud" selected>Cloud Dashboard (Remote Executive / Management)</option>
+                                <?php if ($portalContext === 'local'): ?>
+                                    <option value="local">Facility Admin / Supervisor Portal</option>
+                                <?php endif; ?>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="muRole">Account Role</label>
+                            <select id="muRole">
+                                <option value="management">Management (Full Cloud Access)</option>
+                                <option value="executive">Executive (Cloud Viewer)</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="muFullName">Full Name</label>
+                            <input id="muFullName" type="text" maxlength="100" placeholder="e.g. Jane Wanjiku" required>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="muUsername">System Username</label>
+                            <input id="muUsername" type="text" maxlength="50" autocomplete="off" placeholder="e.g. jane.cloud" required>
+                        </div>
+
+                        <div class="form-group full">
+                            <label for="muGoogleEmail">Authorized Gmail Address (Google Sign-In &amp; OTP Delivery)</label>
+                            <input id="muGoogleEmail" type="email" maxlength="150" autocomplete="off" placeholder="e.g. jane.wanjiku@gmail.com" required>
+                            <p class="field-hint">
+                                This Gmail address authorizes <strong>Sign in with Google</strong> for this account and receives the 6-digit 2FA OTP verification code on every login.
+                            </p>
+                        </div>
+
+                        <div class="form-group full">
+                            <label for="muPassword">Password (12+ Characters)</label>
+                            <div class="pw-row">
+                                <input id="muPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" placeholder="Enter strong password (min 12 characters)">
+                                <button type="button" class="btn-mini" id="muGenPassword">Generate Strong</button>
+                                <button type="button" class="btn-mini" id="muTogglePw">Show</button>
+                            </div>
+                            <p class="field-hint" id="muPasswordHint">
+                                Required for new accounts. When editing an existing user, leave blank to keep their current password.
+                            </p>
+                        </div>
+
+                        <div class="form-group full">
+                            <label class="check-row">
+                                <input type="checkbox" id="muMustChange" checked>
+                                <span>Require user to set their own permanent password on next sign-in</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; gap:10px; margin-top:16px; flex-wrap:wrap;">
+                        <button type="submit" class="btn-action" id="muSubmitBtn">Create User Account &rarr;</button>
+                        <button type="button" class="btn-action neutral" id="muCancelEdit" hidden>Cancel Edit</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="scope-tabs" id="muFilterTabs">
+                <button type="button" class="scope-tab active" data-filter="cloud">Cloud Users (<span id="muCountCloud">0</span>)</button>
+                <?php if ($portalContext === 'local'): ?>
+                    <button type="button" class="scope-tab" data-filter="local">Facility Admins &amp; Supervisors (<span id="muCountLocal">0</span>)</button>
+                    <button type="button" class="scope-tab" data-filter="all">All Accounts (<span id="muCountAll">0</span>)</button>
+                <?php endif; ?>
+            </div>
+
+            <div class="table-wrap">
+                <table class="users-table">
+                    <thead>
+                        <tr>
+                            <th>User Account</th>
+                            <th>Portal &amp; Role</th>
+                            <th>Authorized Gmail &amp; OTP</th>
+                            <th>Status</th>
+                            <th style="text-align:right;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="managedUsersBody">
+                        <tr><td colspan="5" style="text-align:center; padding:18px; color:var(--text-mut);">Loading managed accounts...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <?php endif; ?>
+
         <!-- Password Change Card -->
         <section class="sec-card">
-            <h2>Change System Password</h2>
+            <h2>Change Your System Password</h2>
             <p class="sec-card-desc">Must be at least 12 characters. Updating your password immediately terminates all existing sessions for security.</p>
             <form id="passwordChange">
                 <div class="form-group">
@@ -309,12 +631,16 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
                     <path fill="#FBBC05" d="M3.964 10.707c-.18-.54-.282-1.117-.282-1.707s.102-1.167.282-1.707V4.961H.957C.347 6.175 0 7.55 0 9s.347 2.825.957 4.039l3.007-2.332z"/>
                     <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0 5.482 0 2.438 2.017.957 4.961L3.964 7.293C4.672 5.166 6.656 3.58 9 3.58z"/>
                 </svg>
-                Google Authentication
+                Your Google Authentication
             </h2>
-            
+
             <?php if (!empty($profile['google_subject'])): ?>
                 <div class="google-status-pill linked">
-                    &#10003; Authorized &amp; Linked: <?= $escape((string)$profile['google_email']) ?>
+                    &#10003; Verified &amp; Linked: <?= $escape((string)$profile['google_email']) ?>
+                </div>
+            <?php elseif ($ownGoogleEmail !== ''): ?>
+                <div class="google-status-pill linked">
+                    &#10003; Authorized Gmail (Google Sign-In &amp; OTP Ready): <?= $escape($ownGoogleEmail) ?>
                 </div>
             <?php else: ?>
                 <div class="google-status-pill unlinked">
@@ -323,7 +649,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             <?php endif; ?>
 
             <p class="sec-card-desc">
-                Connect your administrator-verified Google Account. When logging in with Google, two-step email verification is still enforced.
+                Connect your administrator-verified Google Account. When logging in with Google or password, two-step email OTP verification is delivered to your authorized Gmail address.
             </p>
 
             <div class="form-group">
@@ -341,7 +667,7 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
                     </svg>
                     Link Verified Google Account
                 </button>
-                <?php if (!empty($profile['google_subject'])): ?>
+                <?php if (!empty($profile['google_subject']) || $ownGoogleEmail !== ''): ?>
                     <button type="button" class="btn-action secondary" id="unlinkGoogle">Remove Google Account</button>
                 <?php endif; ?>
             </div>
@@ -351,13 +677,17 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
         <div class="nav-links">
             <a href="index.php">&larr; Return to Dashboard</a>
             <span style="color:var(--border);">&bull;</span>
-            <a href="<?= $portalContext === 'cloud' ? 'login.php?logout=1' : '../api/auth/logout.php' ?>">Sign Out</a>
+            <a href="../index.php?portal=1">Staff Portal Hub</a>
             <span style="color:var(--border);">&bull;</span>
-            <a href="../index.php">Main Portal</a>
+            <a href="<?= $portalContext === 'cloud' ? 'login.php?logout=1' : '../api/auth/logout.php?redirect=../../login.php?notice=logged_out' ?>">Sign Out</a>
         </div>
     </main>
 
-    <script>window.parkingSecurityContext=<?= json_encode($portalContext) ?>;</script>
+    <script>
+        window.parkingSecurityContext = <?= json_encode($portalContext) ?>;
+        window.parkingCanManageUsers = <?= json_encode($canManageUsers) ?>;
+        window.parkingCurrentUserId = <?= json_encode((int)$user['id']) ?>;
+    </script>
     <script src="../assets/js/account-security.js?v=<?= filemtime(__DIR__.'/../assets/js/account-security.js') ?>" defer></script>
     <script type="module" src="../assets/js/google-login.js?v=<?= filemtime(__DIR__.'/../assets/js/google-login.js') ?>"></script>
 </body>

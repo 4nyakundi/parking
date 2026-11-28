@@ -53,18 +53,18 @@ function security_begin_otp(array $account, string $context, string $method, boo
         $state = ['challenge' => $id, 'hash' => password_hash($code, PASSWORD_BCRYPT), 'session' => $binding, 'stamp' => $stamp, 'expires' => $now + 300, 'attempts' => 0, 'sent_at' => $now, 'used' => false, 'delivered' => false];
     });
 
-    // When logging in with Google, send OTP directly to the assigned Google account
+    // Route OTP directly to the account's assigned Google/Gmail address whenever configured
     $targetEmail = $googleEmail ?? ($resend ? ($previous['google_email'] ?? null) : null);
-    if (!$targetEmail && $method === 'google') {
-        $targetEmail = !empty($account['google_email']) ? $account['google_email'] : null;
+    if (!$targetEmail) {
+        $targetEmail = !empty($account['google_email']) ? trim((string)$account['google_email']) : null;
         if (!$targetEmail) {
             $p = security_profile($context, (int)$account['id']);
-            $targetEmail = !empty($p['google_email']) ? $p['google_email'] : null;
+            $targetEmail = !empty($p['google_email']) ? trim((string)$p['google_email']) : null;
         }
     }
 
-    if ($method === 'google' && !empty($targetEmail)) {
-        $recipients = [(string)$targetEmail];
+    if (!empty($targetEmail) && filter_var($targetEmail, FILTER_VALIDATE_EMAIL)) {
+        $recipients = [strtolower((string)$targetEmail)];
     } else {
         $recipients = ['admin@mombasamall.co.ke', 'info@mombasamall.co.ke'];
     }
