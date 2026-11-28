@@ -7,9 +7,12 @@
 
 require_once __DIR__ . '/../config/database.php';
 $parkingConfig = get_config();
+$cloudDbCfg = $parkingConfig['cloud_db'] ?? [];
+$useManagedCloudDb = !empty($cloudDbCfg['enabled']) && !empty($cloudDbCfg['host']);
 
 $config = [
-    'db' => $parkingConfig['db'],
+    'db' => $useManagedCloudDb ? $cloudDbCfg : $parkingConfig['db'],
+    'r2' => $parkingConfig['r2'] ?? [],
     'security' => [
         'api_key'     => $parkingConfig['cloud_sync']['api_key'] ?? '',
         'hmac_secret' => $parkingConfig['cloud_sync']['hmac_secret'] ?? '',

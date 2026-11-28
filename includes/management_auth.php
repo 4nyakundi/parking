@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/session.php';
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/cloud_db.php';
 require_once __DIR__ . '/account_security.php';
 require_once __DIR__ . '/csrf.php';
 require_once __DIR__ . '/security_mail.php';
@@ -12,8 +13,11 @@ function security_cloud_db(): PDO
     if ($db) return $db;
     $config = require __DIR__ . '/../cloud/config.cloud.php';
     $cfg = get_config()['cloud_portal']['db'] ?? $config['db'];
-    $db = $cfg === get_config()['db'] ? get_db() : new PDO("mysql:host={$cfg['host']};port={$cfg['port']};dbname={$cfg['dbname']};charset=utf8mb4", $cfg['username'], $cfg['password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES => false]);
-    $db->exec("SET time_zone='+03:00'");
+    $localDb = get_config()['db'];
+    $sameAsLocal = (($cfg['host'] ?? '') === ($localDb['host'] ?? ''))
+        && ((int)($cfg['port'] ?? 3306) === (int)($localDb['port'] ?? 3306))
+        && (($cfg['dbname'] ?? '') === ($localDb['dbname'] ?? ''));
+    $db = $sameAsLocal ? get_db() : create_cloud_pdo($cfg);
     require_once __DIR__ . '/../cloud/schema_init.php';
     ensure_cloud_schema($db);
     return $db;

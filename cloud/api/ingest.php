@@ -54,9 +54,10 @@ $sessions       = $data['sessions'] ?? [];
 $vehicles       = $data['vehicles'] ?? [];
 $deviceHealth   = $data['device_health'] ?? [];
 $alprDetections = $data['alpr_detections'] ?? [];
+$mediaAssets    = $data['media_assets'] ?? [];
 
-if (!is_array($sessions) || !is_array($vehicles) || !is_array($deviceHealth) || !is_array($alprDetections)
-    || count($sessions) + count($vehicles) > 1000 || count($deviceHealth) > 20 || count($alprDetections) > 50) {
+if (!is_array($sessions) || !is_array($vehicles) || !is_array($deviceHealth) || !is_array($alprDetections) || !is_array($mediaAssets)
+    || count($sessions) + count($vehicles) > 1000 || count($deviceHealth) > 20 || count($alprDetections) > 50 || count($mediaAssets) > 500) {
     http_response_code(400);
     echo json_encode(['ok' => false, 'error' => 'Invalid or oversized sync segment.']);
     exit;
@@ -78,23 +79,12 @@ foreach ($vehicles as $vehicle) {
 }
 
 try {
-    $dbCfg = $config['db'];
-    $dsn = sprintf(
-        'mysql:host=%s;port=%d;dbname=%s;charset=%s',
-        $dbCfg['host'],
-        $dbCfg['port'],
-        $dbCfg['dbname'],
-        $dbCfg['charset']
-    );
-    $pdo = new PDO($dsn, $dbCfg['username'], $dbCfg['password'], [
-        PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES   => false,
-    ]);
-    $pdo->exec("SET time_zone = '+03:00'");
+    require_once __DIR__ . '/../../includes/cloud_db.php';
+    $pdo = create_cloud_pdo($config['db']);
 
     $syncedIds = [];
     $syncedVehicleIds = [];
+    $syncedMediaCount = 0;
 
     require_once __DIR__ . '/../schema_init.php';
     ensure_cloud_schema($pdo);
@@ -104,37 +94,45 @@ try {
     $hasAlprTable    = (bool)$pdo->query("SHOW TABLES LIKE 'alpr_detections'")->fetch();
     $hasVisitors     = (bool)$pdo->query("SHOW TABLES LIKE 'visitors'")->fetch();
 
-    // 5. Idempotent Upsert of Cloud Sessions
+    // 5. Idempotent Upsert of Cloud Sessions (with Cloudflare R2 snapshot keys/URLs)
     $upsertStmt = $pdo->prepare('
         INSERT INTO cloud_parking_sessions (
             edge_session_id, ticket_id, plate_number, driver_name, driver_phone,
             destination, entry_time, exit_time, status, duration_minutes,
+            entry_snapshot_url, exit_snapshot_url, entry_snapshot_key, exit_snapshot_key,
             entry_method, exit_method, notes, synced_at
         ) VALUES (
             :edge_id, :ticket_id, :plate, :driver, :phone,
             :dest, :entry, :exit, :status, :dur,
+            :entry_snap_url, :exit_snap_url, :entry_snap_key, :exit_snap_key,
             :emeth, :xmeth, :notes, NOW()
         )
         ON DUPLICATE KEY UPDATE
-            driver_name      = VALUES(driver_name),
-            driver_phone     = VALUES(driver_phone),
-            destination      = VALUES(destination),
-            exit_time        = VALUES(exit_time),
-            status           = VALUES(status),
-            duration_minutes = VALUES(duration_minutes),
-            exit_method      = VALUES(exit_method),
-            notes            = VALUES(notes),
-            synced_at        = NOW()
+            driver_name        = VALUES(driver_name),
+            driver_phone       = VALUES(driver_phone),
+            destination        = VALUES(destination),
+            exit_time          = VALUES(exit_time),
+            status             = VALUES(status),
+            duration_minutes   = VALUES(duration_minutes),
+            entry_snapshot_url = COALESCE(VALUES(entry_snapshot_url), entry_snapshot_url),
+            exit_snapshot_url  = COALESCE(VALUES(exit_snapshot_url), exit_snapshot_url),
+            entry_snapshot_key = COALESCE(VALUES(entry_snapshot_key), entry_snapshot_key),
+            exit_snapshot_key  = COALESCE(VALUES(exit_snapshot_key), exit_snapshot_key),
+            exit_method        = VALUES(exit_method),
+            notes              = VALUES(notes),
+            synced_at          = NOW()
     ');
 
     $mainSessionStmt = $hasMainSessions ? $pdo->prepare('
         INSERT INTO parking_sessions (
             ticket_id, plate_number, driver_name, driver_phone,
             destination, entry_time, exit_time, status, duration_minutes,
+            entry_snapshot, exit_snapshot,
             entry_method, exit_method, notes, synced_to_cloud, synced_at
         ) VALUES (
             :ticket_id, :plate, :driver, :phone,
             :dest, :entry, :exit, :status, :dur,
+            :entry_snap, :exit_snap,
             :emeth, :xmeth, :notes, 1, NOW()
         )
         ON DUPLICATE KEY UPDATE
@@ -144,11 +142,29 @@ try {
             exit_time        = VALUES(exit_time),
             status           = VALUES(status),
             duration_minutes = VALUES(duration_minutes),
+            entry_snapshot   = COALESCE(VALUES(entry_snapshot), entry_snapshot),
+            exit_snapshot    = COALESCE(VALUES(exit_snapshot), exit_snapshot),
             exit_method      = VALUES(exit_method),
             notes            = VALUES(notes),
             synced_to_cloud  = 1,
             synced_at        = NOW()
     ') : null;
+
+    $mediaUpsertStmt = $pdo->prepare('
+        INSERT INTO cloud_media_assets (
+            entity_type, entity_ref, media_role, storage_provider, object_key,
+            public_url, content_type, size_bytes, sha256, captured_at, uploaded_at
+        ) VALUES (
+            :entity_type, :entity_ref, :media_role, :provider, :object_key,
+            :public_url, :content_type, :size_bytes, :sha256, :captured_at, NOW()
+        )
+        ON DUPLICATE KEY UPDATE
+            public_url   = COALESCE(VALUES(public_url), public_url),
+            content_type = VALUES(content_type),
+            size_bytes   = VALUES(size_bytes),
+            sha256       = COALESCE(VALUES(sha256), sha256),
+            captured_at  = COALESCE(VALUES(captured_at), captured_at)
+    ');
 
     $vehicleUpsertStmt = $pdo->prepare('
         INSERT INTO registered_vehicles (
@@ -184,35 +200,45 @@ try {
     foreach ($sessions as $s) {
         $status      = in_array($s['status'] ?? '', $allowedStatuses, true) ? $s['status'] : 'ACTIVE';
         $entryMethod = in_array($s['entry_method'] ?? '', $allowedEntryMethods, true) ? $s['entry_method'] : 'self_signin';
+        $entrySnapUrl = isset($s['entry_snapshot_url']) && $s['entry_snapshot_url'] !== '' ? substr((string)$s['entry_snapshot_url'], 0, 512) : null;
+        $exitSnapUrl  = isset($s['exit_snapshot_url']) && $s['exit_snapshot_url'] !== '' ? substr((string)$s['exit_snapshot_url'], 0, 512) : null;
+        $entrySnapKey = isset($s['entry_snapshot_key']) && $s['entry_snapshot_key'] !== '' ? substr((string)$s['entry_snapshot_key'], 0, 255) : null;
+        $exitSnapKey  = isset($s['exit_snapshot_key']) && $s['exit_snapshot_key'] !== '' ? substr((string)$s['exit_snapshot_key'], 0, 255) : null;
         $upsertStmt->execute([
-            ':edge_id'   => $s['id'],
-            ':ticket_id' => $s['ticket_id'],
-            ':plate'     => $s['plate_number'],
-            ':driver'    => $s['driver_name'],
-            ':phone'     => $s['driver_phone'] ?? '',
-            ':dest'      => $s['destination'] ?? '',
-            ':entry'     => $s['entry_time'],
-            ':exit'      => $s['exit_time'] ?? null,
-            ':status'    => $status,
-            ':dur'       => $s['duration_minutes'] ?? null,
-            ':emeth'     => $entryMethod,
-            ':xmeth'     => $s['exit_method'] ?? null,
-            ':notes'     => $s['notes'] ?? null,
+            ':edge_id'        => $s['id'],
+            ':ticket_id'      => $s['ticket_id'],
+            ':plate'          => $s['plate_number'],
+            ':driver'         => $s['driver_name'],
+            ':phone'          => $s['driver_phone'] ?? '',
+            ':dest'           => $s['destination'] ?? '',
+            ':entry'          => $s['entry_time'],
+            ':exit'           => $s['exit_time'] ?? null,
+            ':status'         => $status,
+            ':dur'            => $s['duration_minutes'] ?? null,
+            ':entry_snap_url' => $entrySnapUrl,
+            ':exit_snap_url'  => $exitSnapUrl,
+            ':entry_snap_key' => $entrySnapKey,
+            ':exit_snap_key'  => $exitSnapKey,
+            ':emeth'          => $entryMethod,
+            ':xmeth'          => $s['exit_method'] ?? null,
+            ':notes'          => $s['notes'] ?? null,
         ]);
         if ($mainSessionStmt) {
             $mainSessionStmt->execute([
-                ':ticket_id' => $s['ticket_id'],
-                ':plate'     => $s['plate_number'],
-                ':driver'    => $s['driver_name'],
-                ':phone'     => $s['driver_phone'] ?? '',
-                ':dest'      => $s['destination'] ?? '',
-                ':entry'     => $s['entry_time'],
-                ':exit'      => $s['exit_time'] ?? null,
-                ':status'    => $status,
-                ':dur'       => $s['duration_minutes'] ?? null,
-                ':emeth'     => $entryMethod,
-                ':xmeth'     => $s['exit_method'] ?? null,
-                ':notes'     => $s['notes'] ?? null,
+                ':ticket_id'  => $s['ticket_id'],
+                ':plate'      => $s['plate_number'],
+                ':driver'     => $s['driver_name'],
+                ':phone'      => $s['driver_phone'] ?? '',
+                ':dest'       => $s['destination'] ?? '',
+                ':entry'      => $s['entry_time'],
+                ':exit'       => $s['exit_time'] ?? null,
+                ':status'     => $status,
+                ':dur'        => $s['duration_minutes'] ?? null,
+                ':entry_snap' => substr((string)($entrySnapUrl ?? $entrySnapKey ?? $s['entry_snapshot'] ?? ''), 0, 255) ?: null,
+                ':exit_snap'  => substr((string)($exitSnapUrl ?? $exitSnapKey ?? $s['exit_snapshot'] ?? ''), 0, 255) ?: null,
+                ':emeth'      => $entryMethod,
+                ':xmeth'      => $s['exit_method'] ?? null,
+                ':notes'      => $s['notes'] ?? null,
             ]);
         }
         if ($approveVisitorStmt) {
@@ -222,6 +248,25 @@ try {
             ]);
         }
         $syncedIds[] = $s['id'];
+    }
+
+    foreach ($mediaAssets as $asset) {
+        if (!is_array($asset) || empty($asset['object_key'])) {
+            continue;
+        }
+        $mediaUpsertStmt->execute([
+            ':entity_type'  => substr((string)($asset['entity_type'] ?? 'parking_session'), 0, 40),
+            ':entity_ref'   => substr((string)($asset['entity_ref'] ?? ''), 0, 64),
+            ':media_role'   => substr((string)($asset['media_role'] ?? 'snapshot'), 0, 40),
+            ':provider'     => substr((string)($asset['storage_provider'] ?? 'r2'), 0, 20),
+            ':object_key'   => substr((string)$asset['object_key'], 0, 255),
+            ':public_url'   => isset($asset['public_url']) && $asset['public_url'] !== '' ? substr((string)$asset['public_url'], 0, 512) : null,
+            ':content_type' => substr((string)($asset['content_type'] ?? 'image/jpeg'), 0, 80),
+            ':size_bytes'   => max(0, (int)($asset['size_bytes'] ?? 0)),
+            ':sha256'       => isset($asset['sha256']) && $asset['sha256'] !== '' ? substr((string)$asset['sha256'], 0, 64) : null,
+            ':captured_at'  => $asset['captured_at'] ?? null,
+        ]);
+        $syncedMediaCount++;
     }
 
     foreach ($vehicles as $vehicle) {
@@ -273,17 +318,19 @@ try {
     // Mirror recent entrance camera plates for public QR driver auto-selection
     if ($hasAlprTable && $alprDetections) {
         $chkAlpr = $pdo->prepare('SELECT 1 FROM alpr_detections WHERE camera = "entrance" AND plate_clean = ? AND created_at = ? LIMIT 1');
-        $insAlpr = $pdo->prepare('INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, created_at) VALUES ("entrance", ?, ?, ?, ?)');
+        $insAlpr = $pdo->prepare('INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, created_at) VALUES ("entrance", ?, ?, ?, ?, ?)');
         foreach ($alprDetections as $det) {
             if (!is_array($det) || empty($det['plate_clean']) || empty($det['created_at'])) continue;
-            $plateClean = substr(preg_replace('/[^A-Z0-9]/', '', strtoupper((string)$det['plate_clean'])), 0, 20);
+            $plateClean = substr((string)preg_replace('/[^A-Z0-9]/', '', strtoupper((string)$det['plate_clean'])), 0, 20);
             if ($plateClean === '') continue;
             $chkAlpr->execute([$plateClean, $det['created_at']]);
             if (!$chkAlpr->fetchColumn()) {
+                $snapVal = $det['snapshot_url'] ?? $det['snapshot_key'] ?? $det['snapshot_path'] ?? null;
                 $insAlpr->execute([
                     substr((string)($det['plate_raw'] ?? $plateClean), 0, 30),
                     $plateClean,
                     min(1.00, max(0.00, (float)($det['confidence'] ?? 0.90))),
+                    $snapVal !== null ? substr((string)$snapVal, 0, 255) : null,
                     $det['created_at'],
                 ]);
             }
@@ -319,9 +366,10 @@ try {
 
     echo json_encode([
         'ok'                      => true,
-        'message'                 => 'Synced ' . count($syncedIds) . ' session(s) and ' . count($syncedVehicleIds) . ' vehicle profile(s) successfully.',
+        'message'                 => 'Synced ' . count($syncedIds) . ' session(s), ' . count($syncedVehicleIds) . ' vehicle profile(s), and ' . $syncedMediaCount . ' media asset(s) successfully.',
         'synced_ids'              => $syncedIds,
         'synced_vehicle_ids'      => $syncedVehicleIds,
+        'synced_media_count'      => $syncedMediaCount,
         'pending_driver_requests' => $pendingDriverRequests,
         'cloud_time'              => date('Y-m-d H:i:s'),
     ]);

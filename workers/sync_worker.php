@@ -16,18 +16,23 @@ require_once __DIR__ . '/../includes/cloud_sync_service.php';
 
 $config = get_config();
 $syncConfig = $config['cloud_sync'] ?? [];
+$cloudDbConfig = $config['cloud_db'] ?? [];
+$transport = strtolower(trim((string)($syncConfig['transport'] ?? 'auto')));
 $interval = max(1, (int)($syncConfig['interval_minutes'] ?? 1));
 $segmentSize = max(1, min(500, (int)($syncConfig['batch_size'] ?? 50)));
 
-echo '[' . date('Y-m-d H:i:s') . "] Starting Cloud Sync Edge Worker...\n";
+echo '[' . date('Y-m-d H:i:s') . "] Starting Cloud Sync Edge Worker (transport={$transport})...\n";
 
 if (empty($syncConfig['enabled'])) {
     echo "Cloud synchronization is disabled in local configuration. Skipping sync cycle.\n";
     exit;
 }
 
-if (empty($syncConfig['endpoint']) || empty($syncConfig['api_key']) || empty($syncConfig['hmac_secret'])) {
-    echo "Cloud sync endpoint or credentials are missing in local configuration.\n";
+$hasHttp = !empty($syncConfig['endpoint']) && !empty($syncConfig['api_key']) && !empty($syncConfig['hmac_secret']);
+$hasManagedDb = !empty($cloudDbConfig['enabled']) && !empty($cloudDbConfig['host']) && !empty($cloudDbConfig['username']);
+
+if (($transport === 'http' && !$hasHttp) || ($transport === 'direct_mysql' && !$hasManagedDb) || ($transport === 'auto' && !$hasHttp && !$hasManagedDb)) {
+    echo "Neither Cloud HTTP ingest credentials nor Managed MySQL cloud_db credentials are configured.\n";
     exit;
 }
 
@@ -47,8 +52,9 @@ try {
 
     $sessionCount = (int)($result['session_count'] ?? 0);
     $vehicleCount = (int)($result['vehicle_count'] ?? 0);
-    echo "Synchronized {$sessionCount} session(s) and {$vehicleCount} vehicle profile(s) in this segment.\n";
-    updateCloudHealth('OK', "Synced {$sessionCount} session(s) and {$vehicleCount} vehicle profile(s)");
+    $mediaCount = (int)($result['media_count'] ?? 0);
+    echo "Synchronized {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), and {$mediaCount} R2 picture(s) in this segment.\n";
+    updateCloudHealth('OK', "Synced {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), {$mediaCount} R2 picture(s)");
 } catch (Throwable $e) {
     error_log('SYNC WORKER ERROR: ' . $e->getMessage());
     updateCloudHealth('ERROR', 'Worker exception: ' . $e->getMessage());

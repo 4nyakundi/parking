@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS `cloud_parking_sessions` (
     `exit_time` DATETIME NULL,
     `status` ENUM('ACTIVE','COMPLETED','CANCELLED') NOT NULL DEFAULT 'ACTIVE',
     `duration_minutes` INT NULL,
+    `entry_snapshot_url` VARCHAR(512) NULL,
+    `exit_snapshot_url` VARCHAR(512) NULL,
+    `entry_snapshot_key` VARCHAR(255) NULL,
+    `exit_snapshot_key` VARCHAR(255) NULL,
     `entry_method` VARCHAR(30) NULL,
     `exit_method` VARCHAR(30) NULL,
     `notes` TEXT NULL,
@@ -37,6 +41,24 @@ CREATE TABLE IF NOT EXISTS `cloud_parking_sessions` (
     INDEX `idx_cloud_ticket` (`ticket_id`),
     INDEX `idx_cloud_status` (`status`),
     INDEX `idx_cloud_entry` (`entry_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `cloud_media_assets` (
+    `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+    `entity_type` VARCHAR(40) NOT NULL,
+    `entity_ref` VARCHAR(64) NOT NULL,
+    `media_role` VARCHAR(40) NOT NULL,
+    `storage_provider` VARCHAR(20) NOT NULL DEFAULT 'r2',
+    `object_key` VARCHAR(255) NOT NULL,
+    `public_url` VARCHAR(512) NULL,
+    `content_type` VARCHAR(80) NOT NULL DEFAULT 'image/jpeg',
+    `size_bytes` INT UNSIGNED NOT NULL DEFAULT 0,
+    `sha256` CHAR(64) NULL,
+    `captured_at` DATETIME NULL,
+    `uploaded_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY `uniq_cloud_media_object` (`object_key`),
+    INDEX `idx_cloud_media_entity` (`entity_type`, `entity_ref`),
+    INDEX `idx_cloud_media_uploaded` (`uploaded_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `cloud_edge_heartbeats` (

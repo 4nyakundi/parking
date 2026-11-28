@@ -146,16 +146,52 @@ $config = [
     ],
 
     // ---------------------------------------------------------
-    // Cloud Synchronization Mirror
+    // Cloud Synchronization Mirror & Managed Remote MySQL
     // ---------------------------------------------------------
     'cloud_sync' => [
         'enabled'          => false, // Enabled via secrets.local.php on the Edge mother machine
+        'transport'        => 'auto', // 'auto' (HTTP then Managed MySQL), 'http', or 'direct_mysql'
         'endpoint'         => 'https://mombasamall.co.ke/parking/cloud/api/ingest.php',
-        'api_key' => '',
-        'hmac_secret' => '',
+        'api_key'          => '',
+        'hmac_secret'      => '',
         'interval_minutes' => 1,
         'batch_size'       => 50,
         'timeout_seconds'  => 15,
+    ],
+
+    // Dedicated Remote Managed MySQL (DigitalOcean, AWS RDS, Aiven, Railway, VPS)
+    // Credentials are supplied via config/secrets.local.php or PARKING_CLOUD_DB_* env vars.
+    'cloud_db' => [
+        'enabled'         => false,
+        'host'            => '',
+        'port'            => 3306,
+        'dbname'          => 'mombasa_parking_cloud',
+        'username'        => '',
+        'password'        => '',
+        'charset'         => 'utf8mb4',
+        'ssl_mode'        => 'required', // 'disabled', 'required', or 'verify_ca'
+        'ssl_ca'          => '',         // Optional path to provider CA bundle (.pem/.crt)
+        'connect_timeout' => 8,
+    ],
+
+    // Cloudflare R2 (S3-Compatible Object Storage for ANPR & Gate Pictures)
+    // Credentials are supplied via config/secrets.local.php or PARKING_R2_* env vars.
+    'r2' => [
+        'enabled'              => false,
+        'account_id'           => '',
+        'access_key_id'        => '',
+        'secret_access_key'    => '',
+        'bucket'               => 'mombasa-parking-media',
+        'endpoint'             => '', // Optional custom S3 endpoint; defaults to https://{account_id}.r2.cloudflarestorage.com
+        'region'               => 'auto',
+        'public_base_url'      => '', // Optional custom domain e.g. https://media.mombasamall.co.ke (leave blank for private signed URLs)
+        'key_prefix'           => 'snapshots',
+        'compress_jpeg'        => true,
+        'max_width'            => 1280,
+        'jpeg_quality'         => 78,
+        'presign_ttl_seconds'  => 900,
+        'timeout_seconds'      => 20,
+        'local_retention_days' => 0, // Set >0 (e.g. 30) to prune local snapshots already verified in R2
     ],
 
     // ---------------------------------------------------------
@@ -194,9 +230,35 @@ foreach ([
     'PARKING_ALPR_API_KEY' => ['alpr', 'api_key'],
     'PARKING_CLOUD_API_KEY' => ['cloud_sync', 'api_key'],
     'PARKING_CLOUD_HMAC_SECRET' => ['cloud_sync', 'hmac_secret'],
+    'PARKING_CLOUD_SYNC_TRANSPORT' => ['cloud_sync', 'transport'],
+    'PARKING_CLOUD_DB_HOST' => ['cloud_db', 'host'],
+    'PARKING_CLOUD_DB_NAME' => ['cloud_db', 'dbname'],
+    'PARKING_CLOUD_DB_USER' => ['cloud_db', 'username'],
+    'PARKING_CLOUD_DB_PASSWORD' => ['cloud_db', 'password'],
+    'PARKING_CLOUD_DB_SSL_MODE' => ['cloud_db', 'ssl_mode'],
+    'PARKING_CLOUD_DB_SSL_CA' => ['cloud_db', 'ssl_ca'],
+    'PARKING_R2_ACCOUNT_ID' => ['r2', 'account_id'],
+    'PARKING_R2_ACCESS_KEY_ID' => ['r2', 'access_key_id'],
+    'PARKING_R2_SECRET_ACCESS_KEY' => ['r2', 'secret_access_key'],
+    'PARKING_R2_BUCKET' => ['r2', 'bucket'],
+    'PARKING_R2_ENDPOINT' => ['r2', 'endpoint'],
+    'PARKING_R2_PUBLIC_BASE_URL' => ['r2', 'public_base_url'],
 ] as $variable => [$section, $key]) {
     $value = getenv($variable);
     if ($value !== false) $config[$section][$key] = $value;
+}
+foreach ([
+    'PARKING_CLOUD_DB_ENABLED' => ['cloud_db', 'enabled'],
+    'PARKING_R2_ENABLED' => ['r2', 'enabled'],
+] as $variable => [$section, $key]) {
+    $value = getenv($variable);
+    if ($value !== false) {
+        $config[$section][$key] = in_array(strtolower(trim($value)), ['1', 'true', 'yes', 'on'], true);
+    }
+}
+$cloudDbPort = getenv('PARKING_CLOUD_DB_PORT');
+if ($cloudDbPort !== false && is_numeric($cloudDbPort)) {
+    $config['cloud_db']['port'] = (int)$cloudDbPort;
 }
 foreach (['nvr', 'entrance', 'exit'] as $device) {
     foreach (['username', 'password'] as $key) {

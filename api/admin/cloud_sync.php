@@ -41,23 +41,31 @@ try {
         if (isset($health['age_seconds']) && (int)$health['age_seconds'] > ($intervalMinutes * 60 + 120)) { $health['status']='WARNING'; $health['message']='Synchronization report is stale'; }
         $lastSyncedSession = $db->query('SELECT synced_at FROM parking_sessions WHERE synced_to_cloud = 1 AND synced_at IS NOT NULL ORDER BY synced_at DESC LIMIT 1')->fetchColumn();
         $lastSyncedAt = CloudSyncService::lastSuccessfulSyncAt() ?: ($lastSyncedSession ?: null);
+        $r2Cfg = $config['r2'] ?? [];
+        $cloudDbCfg = $config['cloud_db'] ?? [];
 
         echo json_encode([
             'ok'   => true,
             'data' => [
-                'enabled'             => (bool)($sCfg['enabled'] ?? true),
-                'endpoint'            => $sCfg['endpoint'] ?? 'http://127.0.0.1/parking/cloud/api/ingest.php',
-                'batch_size'          => (int)($sCfg['batch_size'] ?? 50),
-                'interval_minutes'    => $intervalMinutes,
-                'unsynced_count'      => $unsynced,
-                'synced_count'        => $syncedSessions,
-                'total_sessions'      => $totalSessions,
-                'total_vehicles'      => $totalVehicles,
-                'health_status'       => $health['status'],
-                'health_message'      => $health['message'],
-                'last_health_check'   => $health['last_checked_at'],
-                'last_synced_at' => $lastSyncedAt,
-                'hmac_enabled'        => !empty($sCfg['hmac_secret']),
+                'enabled'              => (bool)($sCfg['enabled'] ?? true),
+                'transport'            => (string)($sCfg['transport'] ?? 'auto'),
+                'endpoint'             => $sCfg['endpoint'] ?? 'http://127.0.0.1/parking/cloud/api/ingest.php',
+                'cloud_db_enabled'     => !empty($cloudDbCfg['enabled']) && !empty($cloudDbCfg['host']),
+                'cloud_db_host'        => !empty($cloudDbCfg['enabled']) ? (string)($cloudDbCfg['host'] ?? '') : '',
+                'r2_enabled'           => R2StorageService::isEnabled(),
+                'r2_bucket'            => (string)($r2Cfg['bucket'] ?? ''),
+                'uploaded_media_count' => CloudSyncService::uploadedMediaCount(),
+                'batch_size'           => (int)($sCfg['batch_size'] ?? 50),
+                'interval_minutes'     => $intervalMinutes,
+                'unsynced_count'       => $unsynced,
+                'synced_count'         => $syncedSessions,
+                'total_sessions'       => $totalSessions,
+                'total_vehicles'       => $totalVehicles,
+                'health_status'        => $health['status'],
+                'health_message'       => $health['message'],
+                'last_health_check'    => $health['last_checked_at'],
+                'last_synced_at'       => $lastSyncedAt,
+                'hmac_enabled'         => !empty($sCfg['hmac_secret']),
             ],
         ], JSON_UNESCAPED_UNICODE);
         exit;
@@ -81,13 +89,15 @@ try {
 
             $sessionCount = (int)($res['session_count'] ?? 0);
             $vehicleCount = (int)($res['vehicle_count'] ?? 0);
+            $mediaCount = (int)($res['media_count'] ?? 0);
             echo json_encode([
-                'ok'      => true,
-                'synced'  => $syncedCount,
+                'ok'            => true,
+                'synced'        => $syncedCount,
                 'session_count' => $sessionCount,
                 'vehicle_count' => $vehicleCount,
-                'message' => $res['message'],
-                'log'     => "[" . date('H:i:s') . "] Processed segment: {$sessionCount} session(s), {$vehicleCount} vehicle profile(s).\n[" . date('H:i:s') . "] Batch request completed.",
+                'media_count'   => $mediaCount,
+                'message'       => $res['message'],
+                'log'           => "[" . date('H:i:s') . "] Processed segment: {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), {$mediaCount} R2 picture(s).\n[" . date('H:i:s') . "] Batch request completed.",
             ]);
             exit;
         } else {

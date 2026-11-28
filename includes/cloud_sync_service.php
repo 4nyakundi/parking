@@ -1,17 +1,27 @@
 <?php
 /**
  * Mombasa Mall Basement Parking - Cloud Synchronization Service
- * Mirrors parking sessions, vehicle profiles, hardware telemetry, and entrance plates
- * from the Edge mother machine to the live domain, and pulls back QR driver check-ins.
+ *
+ * Option 3 Architecture (Local MySQL + Remote Managed MySQL + Cloudflare R2):
+ *  - Keeps local XAMPP MySQL fast and offline-first at the basement gate
+ *  - Uploads ANPR & gate snapshots to Cloudflare R2 (deduplicated via cloud_sync_media)
+ *  - Mirrors parking sessions (with R2 photo URLs/keys), registered vehicles,
+ *    media assets, device telemetry, and recent entrance plates to Remote Managed MySQL
+ *    either directly over TLS (`transport = direct_mysql`) or via signed HTTPS ingest
+ *    (`transport = http`, or `auto` with automatic fallback)
+ *  - Pulls back pending mobile QR driver check-ins from the cloud database
  */
 
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/cloud_db.php';
+require_once __DIR__ . '/r2_storage_service.php';
 
 class CloudSyncService
 {
     private const STATE_TABLE = 'cloud_sync_state';
+    private const MEDIA_TABLE = 'cloud_sync_media';
 
     public static function syncSession(int $sessionId): bool
     {
@@ -19,7 +29,8 @@ class CloudSyncService
             $db = get_db();
             $stmt = $db->prepare('
                 SELECT id, ticket_id, plate_number, driver_name, driver_phone, destination,
-                       entry_time, exit_time, status, duration_minutes, entry_method, exit_method, notes
+                       entry_time, exit_time, status, duration_minutes,
+                       entry_snapshot, exit_snapshot, entry_method, exit_method, notes
                 FROM parking_sessions WHERE id = ?
             ');
             $stmt->execute([$sessionId]);
@@ -28,7 +39,11 @@ class CloudSyncService
                 return false;
             }
 
-            return self::transmitRecords([$session], [], [], [], false);
+            $sessions = [$session];
+            $alprDetections = [];
+            $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
+
+            return self::transmitRecords($sessions, [], [], $alprDetections, $mediaAssets, false);
         } catch (Throwable $e) {
             error_log('CloudSyncService::syncSession Error: ' . $e->getMessage());
             return false;
@@ -49,9 +64,10 @@ class CloudSyncService
 
             $db = get_db();
             self::ensureStateTable($db);
+            self::ensureMediaTable($db);
 
             $sessionLimit = (int)ceil($limit / 2);
-            // Always prioritize live ACTIVE and newest unsynced sessions first so the live domain reflects current traffic immediately
+            // Always prioritize live ACTIVE and newest unsynced sessions first
             $sessions = self::fetchPendingSessions($db, $sessionLimit);
             $sessionBackfill = false;
             if (!$sessions && self::getState($db, 'parking_session_backfill_complete', '0') !== '1') {
@@ -69,8 +85,19 @@ class CloudSyncService
             $deviceHealth = self::fetchDeviceHealth($db);
             $alprDetections = self::fetchRecentEntrancePlates($db);
 
+            // Upload any new entry/exit/ALPR snapshots to Cloudflare R2 before syncing records
+            $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
+
             $pulledRequests = 0;
-            $ok = self::transmitRecords($sessions, $vehicles, $deviceHealth, $alprDetections, true, $pulledRequests);
+            $ok = self::transmitRecords(
+                $sessions,
+                $vehicles,
+                $deviceHealth,
+                $alprDetections,
+                $mediaAssets,
+                true,
+                $pulledRequests
+            );
             if (!$ok) {
                 return ['ok' => false, 'error' => 'Failed to synchronize the segment to Cloud Mirror. Local records remain unchanged.'];
             }
@@ -82,29 +109,38 @@ class CloudSyncService
                 self::setState($db, 'parking_session_cursor', (string)end($sessions)['id']);
             }
 
+            // Optional local retention pruning for snapshots already verified in R2
+            $retentionDays = (int)($config['r2']['local_retention_days'] ?? 0);
+            if ($retentionDays > 0 && R2StorageService::isEnabled()) {
+                R2StorageService::pruneUploadedLocalSnapshots($db, $retentionDays);
+            }
+
             $sessionCount = count($sessions);
             $vehicleCount = count($vehicles);
-            if ($sessionCount === 0 && $vehicleCount === 0) {
+            $mediaCount = count($mediaAssets);
+            if ($sessionCount === 0 && $vehicleCount === 0 && $mediaCount === 0) {
                 $msg = $pulledRequests > 0
-                    ? "Heartbeat synced; pulled {$pulledRequests} new mobile QR driver check-in(s) from domain."
-                    : 'No unsynced sessions or vehicle profiles; heartbeat and telemetry updated.';
+                    ? "Heartbeat synced; pulled {$pulledRequests} new mobile QR driver check-in(s) from cloud."
+                    : 'No unsynced sessions, vehicle profiles, or pictures; heartbeat and telemetry updated.';
                 return [
-                    'ok' => true,
-                    'synced' => 0,
-                    'session_count' => 0,
-                    'vehicle_count' => 0,
+                    'ok'              => true,
+                    'synced'          => 0,
+                    'session_count'   => 0,
+                    'vehicle_count'   => 0,
+                    'media_count'     => 0,
                     'pulled_requests' => $pulledRequests,
-                    'message' => $msg,
+                    'message'         => $msg,
                 ];
             }
 
             return [
-                'ok' => true,
-                'synced' => $sessionCount + $vehicleCount,
-                'session_count' => $sessionCount,
-                'vehicle_count' => $vehicleCount,
+                'ok'              => true,
+                'synced'          => $sessionCount + $vehicleCount,
+                'session_count'   => $sessionCount,
+                'vehicle_count'   => $vehicleCount,
+                'media_count'     => $mediaCount,
                 'pulled_requests' => $pulledRequests,
-                'message' => "Synchronized {$sessionCount} session(s) and {$vehicleCount} vehicle profile(s) to Cloud Mirror.",
+                'message'         => "Synchronized {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), and {$mediaCount} picture asset(s) to Cloud Mirror.",
             ];
         } catch (Throwable $e) {
             error_log('CloudSyncService::syncPendingBatch Error: ' . $e->getMessage());
@@ -157,6 +193,201 @@ class CloudSyncService
         return $timestamp > 0 ? date('Y-m-d H:i:s', $timestamp) : null;
     }
 
+    public static function uploadedMediaCount(): int
+    {
+        try {
+            $db = get_db();
+            $tableCheck = $db->prepare('
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = ?
+            ');
+            $tableCheck->execute([self::MEDIA_TABLE]);
+            if ((int)$tableCheck->fetchColumn() === 0) {
+                return 0;
+            }
+            return (int)$db->query('SELECT COUNT(*) FROM ' . self::MEDIA_TABLE . ' WHERE status = "UPLOADED"')->fetchColumn();
+        } catch (Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * Resolve or upload local snapshots to Cloudflare R2 and attach R2 keys/URLs
+     * to each session & ALPR detection record.
+     *
+     * @param array<int, array<string, mixed>> $sessions
+     * @param array<int, array<string, mixed>> $alprDetections
+     * @return array<int, array<string, mixed>>
+     */
+    private static function syncMediaForRecords(PDO $db, array &$sessions, array &$alprDetections): array
+    {
+        if (!R2StorageService::isEnabled()) {
+            return [];
+        }
+
+        self::ensureMediaTable($db);
+        $mediaAssets = [];
+        $seenObjectKeys = [];
+
+        foreach ($sessions as &$session) {
+            $ticketRef = (string)($session['ticket_id'] ?? $session['id'] ?? '');
+            foreach ([
+                'entry_snapshot' => ['role' => 'entry_snapshot', 'key_field' => 'entry_snapshot_key', 'url_field' => 'entry_snapshot_url', 'time' => $session['entry_time'] ?? null],
+                'exit_snapshot'  => ['role' => 'exit_snapshot',  'key_field' => 'exit_snapshot_key',  'url_field' => 'exit_snapshot_url',  'time' => $session['exit_time'] ?? ($session['entry_time'] ?? null)],
+            ] as $sourceCol => $meta) {
+                $localPath = trim((string)($session[$sourceCol] ?? ''));
+                if ($localPath === '') {
+                    continue;
+                }
+                $uploaded = self::ensureSnapshotUploaded($db, $localPath);
+                if (!$uploaded) {
+                    continue;
+                }
+                $session[$meta['key_field']] = $uploaded['object_key'];
+                $session[$meta['url_field']] = $uploaded['public_url'];
+
+                if (!empty($uploaded['object_key']) && !isset($seenObjectKeys[$uploaded['object_key']])) {
+                    $seenObjectKeys[$uploaded['object_key']] = true;
+                    $mediaAssets[] = [
+                        'entity_type'      => 'parking_session',
+                        'entity_ref'       => $ticketRef,
+                        'media_role'       => $meta['role'],
+                        'storage_provider' => 'r2',
+                        'object_key'       => $uploaded['object_key'],
+                        'public_url'       => $uploaded['public_url'],
+                        'content_type'     => $uploaded['content_type'],
+                        'size_bytes'       => $uploaded['size_bytes'],
+                        'sha256'           => $uploaded['sha256'],
+                        'captured_at'      => $meta['time'],
+                    ];
+                }
+            }
+        }
+        unset($session);
+
+        foreach ($alprDetections as &$det) {
+            $localPath = trim((string)($det['snapshot_path'] ?? ''));
+            if ($localPath === '') {
+                continue;
+            }
+            $uploaded = self::ensureSnapshotUploaded($db, $localPath);
+            if (!$uploaded) {
+                continue;
+            }
+            $det['snapshot_key'] = $uploaded['object_key'];
+            $det['snapshot_url'] = $uploaded['public_url'];
+            if (!empty($uploaded['public_url'])) {
+                $det['snapshot_path'] = $uploaded['public_url'];
+            }
+
+            if (!empty($uploaded['object_key']) && !isset($seenObjectKeys[$uploaded['object_key']])) {
+                $seenObjectKeys[$uploaded['object_key']] = true;
+                $mediaAssets[] = [
+                    'entity_type'      => 'alpr_detection',
+                    'entity_ref'       => (string)($det['plate_clean'] ?? '') . '@' . (string)($det['created_at'] ?? ''),
+                    'media_role'       => 'alpr_entrance',
+                    'storage_provider' => 'r2',
+                    'object_key'       => $uploaded['object_key'],
+                    'public_url'       => $uploaded['public_url'],
+                    'content_type'     => $uploaded['content_type'],
+                    'size_bytes'       => $uploaded['size_bytes'],
+                    'sha256'           => $uploaded['sha256'],
+                    'captured_at'      => $det['created_at'] ?? null,
+                ];
+            }
+        }
+        unset($det);
+
+        return $mediaAssets;
+    }
+
+    /**
+     * Upload a local snapshot to R2 once and cache its metadata in cloud_sync_media.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function ensureSnapshotUploaded(PDO $db, string $localPath): ?array
+    {
+        if (preg_match('#^https?://#i', $localPath)) {
+            return [
+                'object_key'   => null,
+                'public_url'   => $localPath,
+                'content_type' => 'image/jpeg',
+                'size_bytes'   => 0,
+                'sha256'       => null,
+            ];
+        }
+
+        $lookup = $db->prepare('
+            SELECT object_key, public_url, content_type, size_bytes, sha256, status
+            FROM ' . self::MEDIA_TABLE . '
+            WHERE local_path = ?
+            LIMIT 1
+        ');
+        $lookup->execute([$localPath]);
+        $existing = $lookup->fetch();
+        if ($existing && $existing['status'] === 'UPLOADED') {
+            return [
+                'object_key'   => $existing['object_key'],
+                'public_url'   => $existing['public_url'] ?: R2StorageService::buildPublicUrl((string)$existing['object_key']),
+                'content_type' => $existing['content_type'],
+                'size_bytes'   => (int)$existing['size_bytes'],
+                'sha256'       => $existing['sha256'],
+            ];
+        }
+
+        $res = R2StorageService::uploadSnapshot($localPath);
+        if (!$res['ok']) {
+            $db->prepare('
+                INSERT INTO ' . self::MEDIA_TABLE . ' (local_path, object_key, status, last_error, uploaded_at)
+                VALUES (?, "", "FAILED", ?, NOW())
+                ON DUPLICATE KEY UPDATE status = "FAILED", last_error = VALUES(last_error), uploaded_at = NOW()
+            ')->execute([$localPath, substr((string)($res['error'] ?? 'Upload failed'), 0, 255)]);
+            return null;
+        }
+
+        $objectKey = (string)($res['key'] ?? '');
+        $publicUrl = isset($res['url']) && is_string($res['url']) ? $res['url'] : null;
+        $contentType = (string)($res['content_type'] ?? 'image/jpeg');
+        $sizeBytes = (int)($res['size_bytes'] ?? 0);
+        $sha256 = isset($res['sha256']) && is_string($res['sha256']) ? $res['sha256'] : null;
+        $etag = isset($res['etag']) && is_string($res['etag']) ? $res['etag'] : null;
+
+        $db->prepare('
+            INSERT INTO ' . self::MEDIA_TABLE . ' (
+                local_path, object_key, public_url, content_type, size_bytes, sha256, etag, status, last_error, uploaded_at
+            ) VALUES (
+                :local_path, :object_key, :public_url, :content_type, :size_bytes, :sha256, :etag, "UPLOADED", NULL, NOW()
+            )
+            ON DUPLICATE KEY UPDATE
+                object_key = VALUES(object_key),
+                public_url = VALUES(public_url),
+                content_type = VALUES(content_type),
+                size_bytes = VALUES(size_bytes),
+                sha256 = VALUES(sha256),
+                etag = VALUES(etag),
+                status = "UPLOADED",
+                last_error = NULL,
+                uploaded_at = NOW()
+        ')->execute([
+            ':local_path'   => $localPath,
+            ':object_key'   => $objectKey,
+            ':public_url'   => $publicUrl,
+            ':content_type' => $contentType,
+            ':size_bytes'   => $sizeBytes,
+            ':sha256'       => $sha256,
+            ':etag'         => $etag,
+        ]);
+
+        return [
+            'object_key'   => $objectKey,
+            'public_url'   => $publicUrl,
+            'content_type' => $contentType,
+            'size_bytes'   => $sizeBytes,
+            'sha256'       => $sha256,
+        ];
+    }
+
     private static function nextVehicleBatch(PDO $db, int $limit): array
     {
         $cursor = (int)self::getState($db, 'registered_vehicle_cursor', '0');
@@ -191,7 +422,8 @@ class CloudSyncService
     {
         $stmt = $db->prepare('
             SELECT id, ticket_id, plate_number, driver_name, driver_phone, destination,
-                   entry_time, exit_time, status, duration_minutes, entry_method, exit_method, notes
+                   entry_time, exit_time, status, duration_minutes,
+                   entry_snapshot, exit_snapshot, entry_method, exit_method, notes
             FROM parking_sessions
             WHERE id > :cursor
             ORDER BY id ASC
@@ -207,7 +439,8 @@ class CloudSyncService
     {
         $stmt = $db->prepare('
             SELECT id, ticket_id, plate_number, driver_name, driver_phone, destination,
-                   entry_time, exit_time, status, duration_minutes, entry_method, exit_method, notes
+                   entry_time, exit_time, status, duration_minutes,
+                   entry_snapshot, exit_snapshot, entry_method, exit_method, notes
             FROM parking_sessions
             WHERE synced_to_cloud = 0
             ORDER BY CASE WHEN status = "ACTIVE" THEN 0 ELSE 1 END, id DESC
@@ -231,7 +464,7 @@ class CloudSyncService
     {
         try {
             return $db->query('
-                SELECT plate_raw, plate_clean, confidence, created_at
+                SELECT plate_raw, plate_clean, confidence, snapshot_path, created_at
                 FROM alpr_detections
                 WHERE camera = "entrance"
                   AND created_at > DATE_SUB(NOW(), INTERVAL 10 MINUTE)
@@ -268,7 +501,7 @@ class CloudSyncService
 
         foreach ($requests as $req) {
             if (!is_array($req) || empty($req['plate_number']) || empty($req['driver_name'])) continue;
-            $plate = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string)$req['plate_number']));
+            $plate = strtoupper((string)preg_replace('/[^A-Z0-9]/', '', (string)$req['plate_number']));
             $phone = (string)($req['driver_phone'] ?? '');
             if ($plate === '') continue;
 
@@ -310,10 +543,11 @@ class CloudSyncService
         array $vehicles,
         array $deviceHealth = [],
         array $alprDetections = [],
+        array $mediaAssets = [],
         bool $heartbeat = false,
         int &$pulledRequests = 0
     ): bool {
-        if (!$sessions && !$vehicles && !$heartbeat) {
+        if (!$sessions && !$vehicles && !$mediaAssets && !$heartbeat) {
             return true;
         }
 
@@ -324,57 +558,77 @@ class CloudSyncService
             return false;
         }
 
-        $endpoint = $cloudCfg['endpoint'] ?? '';
-        $apiKey = $cloudCfg['api_key'] ?? '';
-        $hmacSecret = $cloudCfg['hmac_secret'] ?? '';
-        if ($endpoint === '' || $apiKey === '' || $hmacSecret === '') {
-            error_log('CloudSyncService: Cloud sync endpoint or credentials are not configured.');
-            return false;
-        }
-
-        $payload = [
-            'timestamp'       => time(),
-            'edge_pc'         => 'Mombasa-Mall-Edge-01',
-            'heartbeat'       => $heartbeat,
-            'sessions'        => $sessions,
-            'vehicles'        => $vehicles,
-            'device_health'   => $deviceHealth,
-            'alpr_detections' => $alprDetections,
-        ];
-        $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        $signature = hash_hmac('sha256', $jsonPayload, $hmacSecret);
+        $transport = strtolower(trim((string)($cloudCfg['transport'] ?? 'auto')));
+        $endpoint = trim((string)($cloudCfg['endpoint'] ?? ''));
+        $apiKey = trim((string)($cloudCfg['api_key'] ?? ''));
+        $hmacSecret = trim((string)($cloudCfg['hmac_secret'] ?? ''));
+        $hasHttpConfig = $endpoint !== '' && $apiKey !== '' && $hmacSecret !== '';
 
         $httpSuccess = false;
-        $responseData = null;
-        if (function_exists('curl_init')) {
-            $ch = curl_init($endpoint);
-            curl_setopt_array($ch, [
-                CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => $jsonPayload,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => (int)($cloudCfg['timeout_seconds'] ?? 15),
-                CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_SSL_VERIFYPEER => true,
-                CURLOPT_HTTPHEADER => [
-                    'Content-Type: application/json; charset=utf-8',
-                    'X-API-Key: ' . $apiKey,
-                    'X-Signature: ' . $signature,
-                ],
-            ]);
-            $response = curl_exec($ch);
-            $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            $curlError = curl_error($ch);
-            curl_close($ch);
+        $pendingDriverRequests = [];
 
-            $responseData = is_string($response) ? json_decode($response, true) : null;
-            $httpSuccess = $httpCode >= 200 && $httpCode < 300 && !empty($responseData['ok']);
-            if (!$httpSuccess) {
-                error_log('CloudSyncService HTTP transport error (HTTP ' . $httpCode . '): ' . ($curlError !== '' ? $curlError : (string)($responseData['error'] ?? 'Unknown response')));
+        if ($transport === 'direct_mysql') {
+            $httpSuccess = self::transmitToConfiguredCloudDatabase(
+                $sessions,
+                $vehicles,
+                $deviceHealth,
+                $alprDetections,
+                $mediaAssets,
+                $pendingDriverRequests
+            );
+        } else {
+            if ($hasHttpConfig && function_exists('curl_init')) {
+                $payload = [
+                    'timestamp'       => time(),
+                    'edge_pc'         => 'Mombasa-Mall-Edge-01',
+                    'heartbeat'       => $heartbeat,
+                    'sessions'        => $sessions,
+                    'vehicles'        => $vehicles,
+                    'device_health'   => $deviceHealth,
+                    'alpr_detections' => $alprDetections,
+                    'media_assets'    => $mediaAssets,
+                ];
+                $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $signature = hash_hmac('sha256', $jsonPayload, $hmacSecret);
+
+                $ch = curl_init($endpoint);
+                curl_setopt_array($ch, [
+                    CURLOPT_POST           => true,
+                    CURLOPT_POSTFIELDS     => $jsonPayload,
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT        => (int)($cloudCfg['timeout_seconds'] ?? 15),
+                    CURLOPT_CONNECTTIMEOUT => 5,
+                    CURLOPT_SSL_VERIFYPEER => true,
+                    CURLOPT_HTTPHEADER     => [
+                        'Content-Type: application/json; charset=utf-8',
+                        'X-API-Key: ' . $apiKey,
+                        'X-Signature: ' . $signature,
+                    ],
+                ]);
+                $response = curl_exec($ch);
+                $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $curlError = curl_error($ch);
+                curl_close($ch);
+
+                $responseData = is_string($response) ? json_decode($response, true) : null;
+                $httpSuccess = $httpCode >= 200 && $httpCode < 300 && !empty($responseData['ok']);
+                if ($httpSuccess && is_array($responseData['pending_driver_requests'] ?? null)) {
+                    $pendingDriverRequests = $responseData['pending_driver_requests'];
+                } elseif (!$httpSuccess) {
+                    error_log('CloudSyncService HTTP transport error (HTTP ' . $httpCode . '): ' . ($curlError !== '' ? $curlError : (string)($responseData['error'] ?? 'Unknown response')));
+                }
             }
-        }
 
-        if (!$httpSuccess) {
-            $httpSuccess = self::transmitToConfiguredCloudDatabase($sessions, $vehicles);
+            if (!$httpSuccess && $transport !== 'http') {
+                $httpSuccess = self::transmitToConfiguredCloudDatabase(
+                    $sessions,
+                    $vehicles,
+                    $deviceHealth,
+                    $alprDetections,
+                    $mediaAssets,
+                    $pendingDriverRequests
+                );
+            }
         }
 
         if (!$httpSuccess) {
@@ -388,30 +642,39 @@ class CloudSyncService
                 ->execute($ids);
         }
 
-        if (is_array($responseData) && !empty($responseData['pending_driver_requests']) && is_array($responseData['pending_driver_requests'])) {
-            $pulledRequests = self::ingestPulledDriverRequests($db, $responseData['pending_driver_requests']);
+        if ($pendingDriverRequests) {
+            $pulledRequests = self::ingestPulledDriverRequests($db, $pendingDriverRequests);
         }
 
-        self::recordHealth($db, 'Synchronized ' . count($sessions) . ' session(s), ' . count($vehicles) . ' vehicle(s), pulled ' . $pulledRequests . ' QR check-in(s)');
+        self::recordHealth(
+            $db,
+            'Synchronized ' . count($sessions) . ' session(s), ' . count($vehicles) . ' vehicle(s), ' . count($mediaAssets) . ' media asset(s), pulled ' . $pulledRequests . ' QR check-in(s)'
+        );
         return true;
     }
 
-    private static function transmitToConfiguredCloudDatabase(array $sessions, array $vehicles): bool
-    {
+    private static function transmitToConfiguredCloudDatabase(
+        array $sessions,
+        array $vehicles,
+        array $deviceHealth = [],
+        array $alprDetections = [],
+        array $mediaAssets = [],
+        array &$pendingDriverRequests = []
+    ): bool {
         try {
             $cloudConfig = require __DIR__ . '/../cloud/config.cloud.php';
             $dbConfig = $cloudConfig['db'];
             $localCfg = get_config()['db'];
-            // Do not silently loop back to localhost when HTTP cloud endpoint is configured for a remote host
-            if (($dbConfig['host'] ?? '') === ($localCfg['host'] ?? '') && ($dbConfig['dbname'] ?? '') === ($localCfg['dbname'] ?? '')) {
+            // Do not silently loop back to the local Edge database
+            if (
+                ($dbConfig['host'] ?? '') === ($localCfg['host'] ?? '')
+                && (int)($dbConfig['port'] ?? 3306) === (int)($localCfg['port'] ?? 3306)
+                && ($dbConfig['dbname'] ?? '') === ($localCfg['dbname'] ?? '')
+            ) {
                 return false;
             }
-            $dsn = "mysql:host={$dbConfig['host']};port={$dbConfig['port']};dbname={$dbConfig['dbname']};charset=utf8mb4";
-            $cloudDb = new PDO($dsn, $dbConfig['username'], $dbConfig['password'], [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]);
+
+            $cloudDb = create_cloud_pdo($dbConfig);
 
             require_once __DIR__ . '/../cloud/schema_init.php';
             ensure_cloud_schema($cloudDb);
@@ -420,17 +683,49 @@ class CloudSyncService
                 INSERT INTO cloud_parking_sessions (
                     edge_session_id, ticket_id, plate_number, driver_name, driver_phone,
                     destination, entry_time, exit_time, status, duration_minutes,
+                    entry_snapshot_url, exit_snapshot_url, entry_snapshot_key, exit_snapshot_key,
                     entry_method, exit_method, notes, synced_at
                 ) VALUES (
-                    :edge_id, :ticket_id, :plate, :driver, :phone, :dest, :entry, :exit,
-                    :status, :dur, :entry_method, :exit_method, :notes, NOW()
+                    :edge_id, :ticket_id, :plate, :driver, :phone,
+                    :dest, :entry, :exit, :status, :dur,
+                    :entry_snap_url, :exit_snap_url, :entry_snap_key, :exit_snap_key,
+                    :entry_method, :exit_method, :notes, NOW()
                 )
                 ON DUPLICATE KEY UPDATE
-                    destination = VALUES(destination), exit_time = VALUES(exit_time),
-                    status = VALUES(status), duration_minutes = VALUES(duration_minutes),
-                    exit_method = VALUES(exit_method), notes = VALUES(notes), synced_at = NOW()
+                    driver_name        = VALUES(driver_name),
+                    driver_phone       = VALUES(driver_phone),
+                    destination        = VALUES(destination),
+                    exit_time          = VALUES(exit_time),
+                    status             = VALUES(status),
+                    duration_minutes   = VALUES(duration_minutes),
+                    entry_snapshot_url = COALESCE(VALUES(entry_snapshot_url), entry_snapshot_url),
+                    exit_snapshot_url  = COALESCE(VALUES(exit_snapshot_url), exit_snapshot_url),
+                    entry_snapshot_key = COALESCE(VALUES(entry_snapshot_key), entry_snapshot_key),
+                    exit_snapshot_key  = COALESCE(VALUES(exit_snapshot_key), exit_snapshot_key),
+                    exit_method        = VALUES(exit_method),
+                    notes              = VALUES(notes),
+                    synced_at          = NOW()
             ');
             $vehicleUpsert = self::vehicleUpsertStatement($cloudDb);
+            $mediaUpsert = $cloudDb->prepare('
+                INSERT INTO cloud_media_assets (
+                    entity_type, entity_ref, media_role, storage_provider, object_key,
+                    public_url, content_type, size_bytes, sha256, captured_at, uploaded_at
+                ) VALUES (
+                    :entity_type, :entity_ref, :media_role, :provider, :object_key,
+                    :public_url, :content_type, :size_bytes, :sha256, :captured_at, NOW()
+                )
+                ON DUPLICATE KEY UPDATE
+                    public_url   = COALESCE(VALUES(public_url), public_url),
+                    content_type = VALUES(content_type),
+                    size_bytes   = VALUES(size_bytes),
+                    sha256       = COALESCE(VALUES(sha256), sha256),
+                    captured_at  = COALESCE(VALUES(captured_at), captured_at)
+            ');
+
+            $hasDeviceHealth = (bool)$cloudDb->query("SHOW TABLES LIKE 'device_health'")->fetch();
+            $hasAlprTable = (bool)$cloudDb->query("SHOW TABLES LIKE 'alpr_detections'")->fetch();
+            $hasVisitors = (bool)$cloudDb->query("SHOW TABLES LIKE 'visitors'")->fetch();
 
             $cloudDb->beginTransaction();
             foreach ($sessions as $session) {
@@ -440,23 +735,94 @@ class CloudSyncService
                         ? (int)round((strtotime($session['exit_time']) - strtotime($session['entry_time'])) / 60)
                         : null);
                 $sessionUpsert->execute([
-                    ':edge_id' => $session['id'],
-                    ':ticket_id' => $session['ticket_id'],
-                    ':plate' => $session['plate_number'],
-                    ':driver' => $session['driver_name'],
-                    ':phone' => $session['driver_phone'] ?? '',
-                    ':dest' => $session['destination'] ?? '',
-                    ':entry' => $session['entry_time'],
-                    ':exit' => $session['exit_time'] ?? null,
-                    ':status' => $session['status'],
-                    ':dur' => $duration,
-                    ':entry_method' => $session['entry_method'] ?? 'self_signin',
-                    ':exit_method' => $session['exit_method'] ?? null,
-                    ':notes' => $session['notes'] ?? null,
+                    ':edge_id'        => $session['id'],
+                    ':ticket_id'      => $session['ticket_id'],
+                    ':plate'          => $session['plate_number'],
+                    ':driver'         => $session['driver_name'],
+                    ':phone'          => $session['driver_phone'] ?? '',
+                    ':dest'           => $session['destination'] ?? '',
+                    ':entry'          => $session['entry_time'],
+                    ':exit'           => $session['exit_time'] ?? null,
+                    ':status'         => $session['status'],
+                    ':dur'            => $duration,
+                    ':entry_snap_url' => $session['entry_snapshot_url'] ?? null,
+                    ':exit_snap_url'  => $session['exit_snapshot_url'] ?? null,
+                    ':entry_snap_key' => $session['entry_snapshot_key'] ?? null,
+                    ':exit_snap_key'  => $session['exit_snapshot_key'] ?? null,
+                    ':entry_method'   => $session['entry_method'] ?? 'self_signin',
+                    ':exit_method'    => $session['exit_method'] ?? null,
+                    ':notes'          => $session['notes'] ?? null,
                 ]);
             }
             foreach ($vehicles as $vehicle) {
                 self::executeVehicleUpsert($vehicleUpsert, $vehicle);
+            }
+            foreach ($mediaAssets as $asset) {
+                if (empty($asset['object_key'])) {
+                    continue;
+                }
+                $mediaUpsert->execute([
+                    ':entity_type'  => substr((string)($asset['entity_type'] ?? 'parking_session'), 0, 40),
+                    ':entity_ref'   => substr((string)($asset['entity_ref'] ?? ''), 0, 64),
+                    ':media_role'   => substr((string)($asset['media_role'] ?? 'snapshot'), 0, 40),
+                    ':provider'     => substr((string)($asset['storage_provider'] ?? 'r2'), 0, 20),
+                    ':object_key'   => substr((string)$asset['object_key'], 0, 255),
+                    ':public_url'   => isset($asset['public_url']) ? substr((string)$asset['public_url'], 0, 512) : null,
+                    ':content_type' => substr((string)($asset['content_type'] ?? 'image/jpeg'), 0, 80),
+                    ':size_bytes'   => max(0, (int)($asset['size_bytes'] ?? 0)),
+                    ':sha256'       => isset($asset['sha256']) ? substr((string)$asset['sha256'], 0, 64) : null,
+                    ':captured_at'  => $asset['captured_at'] ?? null,
+                ]);
+            }
+
+            if ($hasDeviceHealth && $deviceHealth) {
+                $allowedDevices = ['entrance_cam', 'exit_cam', 'printer', 'alpr_worker', 'internet', 'cloud_sync'];
+                $allowedHealth = ['OK', 'WARNING', 'ERROR', 'OFFLINE'];
+                $dhStmt = $cloudDb->prepare('
+                    INSERT INTO device_health (device, status, last_checked_at, message)
+                    VALUES (:device, :status, :checked_at, :message)
+                    ON DUPLICATE KEY UPDATE
+                        status = VALUES(status),
+                        last_checked_at = VALUES(last_checked_at),
+                        message = VALUES(message)
+                ');
+                foreach ($deviceHealth as $dh) {
+                    if (!is_array($dh) || !in_array($dh['device'] ?? '', $allowedDevices, true)) {
+                        continue;
+                    }
+                    $st = in_array($dh['status'] ?? '', $allowedHealth, true) ? $dh['status'] : 'OK';
+                    $dhStmt->execute([
+                        ':device'     => $dh['device'],
+                        ':status'     => $st,
+                        ':checked_at' => $dh['last_checked_at'] ?? date('Y-m-d H:i:s'),
+                        ':message'    => mb_substr((string)($dh['message'] ?? ''), 0, 255),
+                    ]);
+                }
+            }
+
+            if ($hasAlprTable && $alprDetections) {
+                $chkAlpr = $cloudDb->prepare('SELECT 1 FROM alpr_detections WHERE camera = "entrance" AND plate_clean = ? AND created_at = ? LIMIT 1');
+                $insAlpr = $cloudDb->prepare('INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, created_at) VALUES ("entrance", ?, ?, ?, ?, ?)');
+                foreach ($alprDetections as $det) {
+                    if (!is_array($det) || empty($det['plate_clean']) || empty($det['created_at'])) {
+                        continue;
+                    }
+                    $plateClean = substr((string)preg_replace('/[^A-Z0-9]/', '', strtoupper((string)$det['plate_clean'])), 0, 20);
+                    if ($plateClean === '') {
+                        continue;
+                    }
+                    $chkAlpr->execute([$plateClean, $det['created_at']]);
+                    if (!$chkAlpr->fetchColumn()) {
+                        $snapVal = $det['snapshot_url'] ?? $det['snapshot_key'] ?? $det['snapshot_path'] ?? null;
+                        $insAlpr->execute([
+                            substr((string)($det['plate_raw'] ?? $plateClean), 0, 30),
+                            $plateClean,
+                            min(1.00, max(0.00, (float)($det['confidence'] ?? 0.90))),
+                            $snapVal !== null ? substr((string)$snapVal, 0, 255) : null,
+                            $det['created_at'],
+                        ]);
+                    }
+                }
             }
 
             $cloudDb->prepare('
@@ -468,12 +834,25 @@ class CloudSyncService
                 $_SERVER['SERVER_ADDR'] ?? '127.0.0.1',
             ]);
             $cloudDb->commit();
+
+            if ($hasVisitors) {
+                $pendingDriverRequests = $cloudDb->query('
+                    SELECT id, plate_number, driver_name, driver_phone, destination, source, status, created_at
+                    FROM visitors
+                    WHERE status = "PENDING"
+                      AND source = "self_signin"
+                      AND created_at > DATE_SUB(NOW(), INTERVAL 60 MINUTE)
+                    ORDER BY id ASC
+                    LIMIT 50
+                ')->fetchAll();
+            }
+
             return true;
         } catch (Throwable $e) {
             if (isset($cloudDb) && $cloudDb->inTransaction()) {
                 $cloudDb->rollBack();
             }
-            error_log('CloudSyncService database fallback error: ' . $e->getMessage());
+            error_log('CloudSyncService Managed MySQL transport error: ' . $e->getMessage());
             return false;
         }
     }
@@ -504,22 +883,22 @@ class CloudSyncService
     private static function executeVehicleUpsert(PDOStatement $stmt, array $vehicle): void
     {
         $stmt->execute([
-            ':plate' => $vehicle['plate_number'],
-            ':owner' => $vehicle['owner_name'] ?? null,
-            ':phone' => $vehicle['phone'] ?? null,
-            ':type' => $vehicle['vehicle_type'] ?? 'car',
-            ':category' => $vehicle['category'] ?? 'regular',
-            ':notes' => $vehicle['notes'] ?? null,
-            ':active' => $vehicle['is_active'] ?? 1,
-            ':visits' => $vehicle['visit_count'] ?? 0,
-            ':frequent' => $vehicle['is_frequent'] ?? 0,
-            ':destination' => $vehicle['default_destination'] ?? null,
-            ':last_visit' => $vehicle['last_visit_at'] ?? null,
-            ':driver' => $vehicle['driver_name'] ?? null,
+            ':plate'        => $vehicle['plate_number'],
+            ':owner'        => $vehicle['owner_name'] ?? null,
+            ':phone'        => $vehicle['phone'] ?? null,
+            ':type'         => $vehicle['vehicle_type'] ?? 'car',
+            ':category'     => $vehicle['category'] ?? 'regular',
+            ':notes'        => $vehicle['notes'] ?? null,
+            ':active'       => $vehicle['is_active'] ?? 1,
+            ':visits'       => $vehicle['visit_count'] ?? 0,
+            ':frequent'     => $vehicle['is_frequent'] ?? 0,
+            ':destination'  => $vehicle['default_destination'] ?? null,
+            ':last_visit'   => $vehicle['last_visit_at'] ?? null,
+            ':driver'       => $vehicle['driver_name'] ?? null,
             ':driver_phone' => $vehicle['driver_phone'] ?? null,
-            ':archived' => $vehicle['profile_archived'] ?? 0,
-            ':reset_at' => $vehicle['profile_reset_at'] ?? null,
-            ':created_at' => $vehicle['created_at'],
+            ':archived'     => $vehicle['profile_archived'] ?? 0,
+            ':reset_at'     => $vehicle['profile_reset_at'] ?? null,
+            ':created_at'   => $vehicle['created_at'],
         ]);
     }
 
@@ -530,6 +909,27 @@ class CloudSyncService
                 state_key VARCHAR(64) NOT NULL PRIMARY KEY,
                 state_value VARCHAR(255) NOT NULL,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ');
+    }
+
+    private static function ensureMediaTable(PDO $db): void
+    {
+        $db->exec('
+            CREATE TABLE IF NOT EXISTS ' . self::MEDIA_TABLE . ' (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                local_path VARCHAR(255) NOT NULL,
+                object_key VARCHAR(255) NOT NULL,
+                public_url VARCHAR(512) NULL,
+                content_type VARCHAR(80) NOT NULL DEFAULT "image/jpeg",
+                size_bytes INT UNSIGNED NOT NULL DEFAULT 0,
+                sha256 CHAR(64) NULL,
+                etag VARCHAR(128) NULL,
+                status ENUM("UPLOADED","FAILED") NOT NULL DEFAULT "UPLOADED",
+                last_error VARCHAR(255) NULL,
+                uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_sync_media_local_path (local_path),
+                INDEX idx_sync_media_status_uploaded (status, uploaded_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         ');
     }
@@ -558,6 +958,6 @@ class CloudSyncService
             INSERT INTO device_health (device, status, last_checked_at, message)
             VALUES ("cloud_sync", "OK", NOW(), :message)
             ON DUPLICATE KEY UPDATE status = "OK", last_checked_at = NOW(), message = VALUES(message)
-        ')->execute([':message' => $message]);
+        ')->execute([':message' => substr($message, 0, 255)]);
     }
 }

@@ -7,9 +7,17 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../includes/management_auth.php';
+require_once __DIR__ . '/../includes/r2_storage_service.php';
 $cloudUser = security_require_cloud(false);
 $cfg = require __DIR__ . '/config.cloud.php';
+$r2Cfg = is_array($cfg['r2'] ?? null) ? $cfg['r2'] : [];
+$r2Enabled = R2StorageService::isEnabled($r2Cfg);
 $pdo = security_cloud_db();
+
+$cloudMediaCount = 0;
+try {
+    $cloudMediaCount = (int)$pdo->query('SELECT COUNT(*) FROM cloud_media_assets')->fetchColumn();
+} catch (Throwable) {}
 
 // 1. Fetch Edge Heartbeat & Check Online Status
 $hbStmt = $pdo->query('
@@ -207,6 +215,11 @@ try {
             <!-- Hardware NVR Pill -->
             <div class="edge-hw-pill" title="Dahua ITC ANPR Cameras & IVSS NVR on 192.168.1.0/24">
                 <span>CAMERAS: 192.168.1.230 / 210</span>
+            </div>
+
+            <!-- Cloudflare R2 Object Storage Pill -->
+            <div class="edge-hw-pill" title="Cloudflare R2 Object Storage for gate & ANPR snapshots">
+                <span>R2 MEDIA: <?= $r2Enabled ? ('ACTIVE (' . $cloudMediaCount . ' photos)') : 'STANDBY' ?></span>
             </div>
 
             <!-- Instant Sync Button -->
@@ -539,16 +552,19 @@ try {
                             <th>Time In</th>
                             <th>Time Out</th>
                             <th>Dwell Duration</th>
+                            <th>Photos (R2)</th>
                             <th>Entry Method</th>
                             <th>Status</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($recentSessions)): ?>
-                            <tr><td colspan="9" style="text-align:center; padding:30px; color:var(--text-sub);">No records synced yet.</td></tr>
+                            <tr><td colspan="10" style="text-align:center; padding:30px; color:var(--text-sub);">No records synced yet.</td></tr>
                         <?php else: ?>
                             <?php foreach ($recentSessions as $s): 
                                 $isOverstay = ($s['status'] === 'ACTIVE' && (time() - strtotime($s['entry_time'])) > 7200);
+                                $entryPhotoUrl = R2StorageService::resolveDisplayUrl($s['entry_snapshot_url'] ?? null, $s['entry_snapshot_key'] ?? null, $r2Cfg);
+                                $exitPhotoUrl = R2StorageService::resolveDisplayUrl($s['exit_snapshot_url'] ?? null, $s['exit_snapshot_key'] ?? null, $r2Cfg);
                             ?>
                                 <tr data-status="<?= strtolower($s['status']) ?>" data-overstay="<?= $isOverstay ? '1' : '0' ?>"
                                     data-search="<?= strtolower(htmlspecialchars($s['ticket_id'] . ' ' . $s['plate_number'] . ' ' . $s['driver_name'] . ' ' . $s['destination'])) ?>">
@@ -575,6 +591,26 @@ try {
                                             <span class="status-tag overstay">Overstay &gt;2h</span>
                                         <?php else: ?>
                                             <span style="color:var(--text-sub);">Parked</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td>
+                                        <?php if ($entryPhotoUrl || $exitPhotoUrl): ?>
+                                            <div style="display:flex; gap:6px; align-items:center;">
+                                                <?php if ($entryPhotoUrl): ?>
+                                                    <button type="button" class="btn btn-toggle" style="padding:3px 7px; font-size:11px;"
+                                                        onclick="openCloudPhotoModal(<?= htmlspecialchars(json_encode($entryPhotoUrl), ENT_QUOTES) ?>, <?= htmlspecialchars(json_encode($s['plate_number'] . ' — Entry Snapshot'), ENT_QUOTES) ?>)">
+                                                        Entry
+                                                    </button>
+                                                <?php endif; ?>
+                                                <?php if ($exitPhotoUrl): ?>
+                                                    <button type="button" class="btn btn-toggle" style="padding:3px 7px; font-size:11px;"
+                                                        onclick="openCloudPhotoModal(<?= htmlspecialchars(json_encode($exitPhotoUrl), ENT_QUOTES) ?>, <?= htmlspecialchars(json_encode($s['plate_number'] . ' — Exit Snapshot'), ENT_QUOTES) ?>)">
+                                                        Exit
+                                                    </button>
+                                                <?php endif; ?>
+                                            </div>
+                                        <?php else: ?>
+                                            <span style="color:var(--text-sub); font-size:11px;">&mdash;</span>
                                         <?php endif; ?>
                                     </td>
                                     <td>
@@ -1069,6 +1105,23 @@ try {
             localStorage.setItem('mm_cloud_theme', next);
         }
 
+        function openCloudPhotoModal(url, caption) {
+            const modal = document.getElementById('cloudPhotoModal');
+            const img = document.getElementById('cloudPhotoImg');
+            const title = document.getElementById('cloudPhotoCaption');
+            if (!modal || !img || !title) return;
+            img.src = url;
+            title.textContent = caption || 'Snapshot';
+            modal.style.display = 'flex';
+        }
+
+        function closeCloudPhotoModal() {
+            const modal = document.getElementById('cloudPhotoModal');
+            const img = document.getElementById('cloudPhotoImg');
+            if (modal) modal.style.display = 'none';
+            if (img) img.src = '';
+        }
+
         // 8. Initialize Charts & Visuals on Load
         window.addEventListener('DOMContentLoaded', () => {
             const savedTheme = localStorage.getItem('mm_cloud_theme');
@@ -1142,5 +1195,18 @@ try {
             }
         });
     </script>
+
+    <!-- Cloudflare R2 Snapshot Lightbox Modal -->
+    <div id="cloudPhotoModal" onclick="if (event.target === this) closeCloudPhotoModal();" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.82); align-items:center; justify-content:center; padding:20px;">
+        <div style="background:var(--surface, #fff); border-radius:12px; max-width:900px; width:100%; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,0.4);">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 16px; border-bottom:1px solid var(--border, #e2e8f0);">
+                <strong id="cloudPhotoCaption" style="font-size:14px;">Snapshot</strong>
+                <button type="button" class="btn btn-toggle" onclick="closeCloudPhotoModal()" style="padding:4px 10px;">Close</button>
+            </div>
+            <div style="padding:12px; text-align:center; background:#0f172a;">
+                <img id="cloudPhotoImg" src="" alt="Vehicle snapshot" style="max-width:100%; max-height:75vh; border-radius:6px; object-fit:contain;">
+            </div>
+        </div>
+    </div>
 </body>
 </html>
