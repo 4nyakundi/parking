@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__.'/shift_followup.php';
 require_once __DIR__.'/vehicle_restrictions.php';
+require_once __DIR__.'/events.php';
 
 function operation_audit(PDO $db, array $user, string $action, string $entity, string $id, array $data): void
 {
@@ -63,6 +64,7 @@ function parking_operation(PDO $db, array $user, string $action, array $input): 
         unset($item); return ['actions'=>$actions];
     }
     $approver=null;
+    $eventsToFire=[];
     // Capture and validate the desk record before asking for supervisor approval.
     if($action==='log_action'&&isset($input['issue'])){
         $parts=[];
@@ -124,6 +126,7 @@ function parking_operation(PDO $db, array $user, string $action, array $input): 
                 }
                 $db->prepare('INSERT INTO parking_actions(session_id,user_id,action_type,notes,shift_id,authorized_by) VALUES(?,?,?,?,?,?)')->execute([$id,$user['id'],$type,$notes,$currentShiftId,$approver['id']]);
                 $data=['type'=>$type,'notes'=>$notes];
+                $eventsToFire[]=['incident_reported',['session_id'=>$id,'ticket_id'=>$session['ticket_id'],'plate_number'=>$session['plate_number'],'action_type'=>$type,'notes'=>$notes,'reported_by'=>$user['full_name']??$user['username']??'Officer','authorized_by'=>$approver['full_name']??null,'created_at'=>date('Y-m-d H:i:s')]];
             } elseif($action==='resolve_action') {
                 $q=$db->prepare('SELECT action_type FROM parking_actions WHERE id=? AND session_id=? AND resolved_at IS NULL FOR UPDATE');$q->execute([(int)($input['action_id']??0),$id]);$type=$q->fetchColumn();
                 if($type==='clamped'&&$notes==='')throw new InvalidArgumentException('Enter the clamp release details before authorizing release.');
@@ -132,10 +135,12 @@ function parking_operation(PDO $db, array $user, string $action, array $input): 
                 if(!$q->rowCount()) throw new InvalidArgumentException('Action already resolved or unavailable.');
                 $data=['action_id'=>(int)$input['action_id'],'resolution_notes'=>$notes];
                 if($type==='clamped')$db->prepare("INSERT INTO parking_actions(session_id,user_id,action_type,notes,shift_id,authorized_by,resolved_at,resolved_by) VALUES(?,?,'clamp_released',?,?,?,NOW(),?)")->execute([$id,$user['id'],$notes,$currentShiftId,$approver['id'],$approver['id']]);
+                $eventsToFire[]=['incident_resolved',['session_id'=>$id,'ticket_id'=>$session['ticket_id'],'plate_number'=>$session['plate_number'],'action_id'=>(int)($input['action_id']??0),'action_type'=>$type,'notes'=>$notes,'resolved_by'=>$approver['full_name']??$user['full_name']??'Supervisor','resolved_at'=>date('Y-m-d H:i:s')]];
             } elseif($action==='blacklist') {
                 vehicle_blacklist($db,$session,$notes);
                 $db->prepare("INSERT INTO parking_actions(session_id,user_id,action_type,notes,shift_id,authorized_by,resolved_at,resolved_by) VALUES(?,?,'blacklisted',?,?,?,NOW(),?)")->execute([$id,$user['id'],$notes,$currentShiftId,$approver['id'],$approver['id']]);
                 $data=['plate_number'=>$session['plate_number'],'reason'=>$notes];
+                $eventsToFire[]=['vehicle_blacklisted',['session_id'=>$id,'ticket_id'=>$session['ticket_id'],'plate_number'=>$session['plate_number'],'reason'=>$notes,'blacklisted_by'=>$approver['full_name']??$user['full_name']??'Security','created_at'=>date('Y-m-d H:i:s')]];
             } elseif($action==='extend') {
                 if($session['status']!=='ACTIVE'||$notes==='') throw new InvalidArgumentException('An active visit and approval reason are required.');
                 $mins=filter_var($input['minutes']??null,FILTER_VALIDATE_INT);
@@ -145,6 +150,7 @@ function parking_operation(PDO $db, array $user, string $action, array $input): 
                 $until=date('Y-m-d H:i:s',$base+$mins*60);
                 $db->prepare('INSERT INTO parking_extensions(session_id,approved_until,approved_by,reason) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE approved_until=VALUES(approved_until),approved_by=VALUES(approved_by),reason=VALUES(reason),updated_at=NOW()')->execute([$id,$until,$approver['id'],$notes]);
                 $data=['approved_until'=>$until,'minutes'=>$mins,'reason'=>$notes];
+                $eventsToFire[]=['vehicle_extended',['session_id'=>$id,'ticket_id'=>$session['ticket_id'],'plate_number'=>$session['plate_number'],'minutes'=>$mins,'approved_until'=>$until,'reason'=>$notes,'extended_by'=>$approver['full_name']??$user['full_name']??'Supervisor','created_at'=>date('Y-m-d H:i:s')]];
             } elseif($action==='destinations') {
                 if($session['status']!=='ACTIVE') throw new InvalidArgumentException('Destinations can only be changed for an active visit.');
                 require_once __DIR__.'/visit_destinations.php';
@@ -159,6 +165,8 @@ function parking_operation(PDO $db, array $user, string $action, array $input): 
             $data['authorized_by']=$approver['id']??null;
             operation_audit($db,$user,'PARKING_'.strtoupper($action),'parking_sessions',$session['ticket_id'],$data);
         }
-        $db->commit(); return ['message'=>'Saved successfully.'];
+        $db->commit();
+        foreach($eventsToFire as [$evType,$evPayload]){fire_event($evType,$evPayload);}
+        return ['message'=>'Saved successfully.'];
     } catch(Throwable $e) {if($db->inTransaction())$db->rollBack();throw $e;}
 }

@@ -52,7 +52,10 @@ $user = require_role(['supervisor', 'admin'], false);
                 Driver Requests
             </a>
 
-            <a class="nav-link" data-section="operations">Shifts &amp; Follow-ups</a>
+            <a class="nav-link" data-section="operations">
+                <svg class="nav-icon" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                Incidents &amp; Operations
+            </a>
             <div class="nav-section-label">Registry</div>
             <a class="nav-link" data-section="vehicles">
                 <svg class="nav-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -327,7 +330,114 @@ $user = require_role(['supervisor', 'admin'], false);
         <!-- ============================================================== -->
         <!-- 5. USERS & ROLES -->
         <!-- ============================================================== -->
-        <section id="sec-operations" class="section-content"><div class="table-card" style="padding:24px"><h3>Shifts, Overstays &amp; Incidents</h3><p>Review outstanding cases, approve extensions, and record shift handovers.</p><button class="btn-primary" onclick="ParkingOperations.open()">Open operations</button></div></section>
+        <!-- ============================================================== -->
+        <!-- 4. INCIDENTS, CRISIS & OPERATIONS SECTION -->
+        <!-- ============================================================== -->
+        <section id="sec-operations" class="section-content">
+            <!-- Crisis Banner (shows if active) -->
+            <div id="adminCrisisBanner" class="admin-crisis-alert-banner" style="display:none;" role="alert">
+                <div class="admin-crisis-content">
+                    <span class="admin-crisis-icon">🚨</span>
+                    <div style="flex:1;">
+                        <strong id="adminCrisisTitle" style="font-size:15px; letter-spacing:0.5px;">SECURITY CRISIS BROADCAST ACTIVE</strong>
+                        <p id="adminCrisisMsg" style="margin:4px 0 2px; font-size:14px; font-weight:500;"></p>
+                        <small id="adminCrisisMeta" style="opacity:0.85;"></small>
+                    </div>
+                    <button type="button" class="btn-primary" style="background:#fff; color:#b91c1c; border:none; font-weight:700; padding:8px 14px;" onclick="clearCrisisBroadcast()">Clear Crisis Alert</button>
+                </div>
+            </div>
+
+            <!-- Operational KPIs -->
+            <div class="kpi-grid">
+                <div class="kpi-card accent-red">
+                    <div class="kpi-title">Open Incidents &amp; Alerts</div>
+                    <div class="kpi-val" id="opsKpiIncidents" style="color:#ef4444;">0</div>
+                    <div class="kpi-sub">Unresolved security items</div>
+                </div>
+                <div class="kpi-card accent-amber">
+                    <div class="kpi-title">Clamped Vehicles</div>
+                    <div class="kpi-val" id="opsKpiClamped" style="color:#f59e0b;">0</div>
+                    <div class="kpi-sub">Physical clamp enforced inside</div>
+                </div>
+                <div class="kpi-card accent-blue">
+                    <div class="kpi-title">Additional Time Extensions</div>
+                    <div class="kpi-val" id="opsKpiExtensions" style="color:#38bdf8;">0</div>
+                    <div class="kpi-sub">Active visits with granted extra time</div>
+                </div>
+                <div class="kpi-card accent-purple">
+                    <div class="kpi-title">Watchlist / Blacklisted</div>
+                    <div class="kpi-val" id="opsKpiBlacklisted" style="color:#a855f7;">0</div>
+                    <div class="kpi-sub">Flagged vehicles &amp; subjects</div>
+                </div>
+            </div>
+
+            <!-- Operations Command & Action Toolbar -->
+            <div class="table-card" style="padding:16px 20px; margin-bottom:20px;">
+                <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+                    <div style="display:flex; flex-wrap:wrap; gap:10px;">
+                        <button type="button" class="btn-primary" style="background:#dc2626;" onclick="openReportIncidentModal()">
+                            🚨 Report Incident / Flag
+                        </button>
+                        <button type="button" class="btn-primary" style="background:#2563eb;" onclick="openAddTimeModal()">
+                            ⏱️ Grant Extra Time
+                        </button>
+                        <button type="button" class="btn-primary" style="background:#7c3aed;" onclick="openBlacklistModal()">
+                            ⛔ Flag / Blacklist
+                        </button>
+                        <button type="button" class="btn-primary" style="background:#b91c1c; border:1px solid #f87171;" onclick="openCrisisModal()">
+                            📣 Crisis Broadcast
+                        </button>
+                    </div>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <button type="button" class="btn-primary" style="background:#fff; color:var(--text); border:1px solid var(--border);" onclick="ParkingOperations.open()">
+                            📋 Shift Handover Desk
+                        </button>
+                        <button type="button" class="btn-primary" style="background:#fff; color:var(--text); border:1px solid var(--border);" onclick="loadAdminOperations()">
+                            🔄 Refresh
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Filter Pills & Search Bar -->
+            <div class="filter-pills-row" id="opsFilterPills">
+                <button type="button" class="filter-pill-btn active" data-ofilter="all" onclick="setOpsFilter('all')">All Records</button>
+                <button type="button" class="filter-pill-btn" data-ofilter="incidents" onclick="setOpsFilter('incidents')">Open Incidents</button>
+                <button type="button" class="filter-pill-btn" data-ofilter="clamped" onclick="setOpsFilter('clamped')">Clamped Only</button>
+                <button type="button" class="filter-pill-btn" data-ofilter="extensions" onclick="setOpsFilter('extensions')">Time Extensions</button>
+                <button type="button" class="filter-pill-btn" data-ofilter="blacklisted" onclick="setOpsFilter('blacklisted')">Flagged / Blacklist</button>
+                <button type="button" class="filter-pill-btn" data-ofilter="resolved" onclick="setOpsFilter('resolved')">Resolved History</button>
+            </div>
+            <div class="filter-bar">
+                <input type="text" id="opsSearchInput" class="filter-input" placeholder="Search plate, subject, notes or officer..." oninput="filterOpsTable()">
+            </div>
+
+            <!-- Master Incidents & Follow-ups Table -->
+            <div class="table-card">
+                <div class="table-header-bar">
+                    <h3>Incident Records, Flagged Subjects &amp; Operational Follow-ups</h3>
+                    <span id="opsCountBadge" style="font-size:12px; font-weight:600; color:var(--text-sub);">Showing records</span>
+                </div>
+                <div class="admin-table-scroll">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Timestamp</th>
+                                <th>Target / Plate</th>
+                                <th>Category</th>
+                                <th>Details &amp; Observation</th>
+                                <th>Personnel</th>
+                                <th>Status</th>
+                                <th style="text-align:right;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="opsTableBody">
+                            <tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-sub);">Loading operations and incident records…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
         <section id="sec-users" class="section-content">
             <!-- KPI Summary Cards -->
             <div class="kpi-grid">
@@ -975,6 +1085,180 @@ $user = require_role(['supervisor', 'admin'], false);
         </div><label><input type="checkbox" id="destinationActive"> Active destination</label>
         <div class="admin-modal-actions"><button class="btn-primary" onclick="saveDestination()">Save Destination</button></div>
     </div></div>
+
+    <!-- ============================================================== -->
+    <!-- INCIDENTS & OPERATIONS MODALS -->
+    <!-- ============================================================== -->
+
+    <!-- 1. Report Incident / Flag Modal -->
+    <div id="adminIncidentModal" class="admin-modal-overlay">
+        <div class="admin-modal" style="max-width:540px;">
+            <div class="modal-header">
+                <h3>🚨 Report Incident / Security Flag</h3>
+                <button type="button" onclick="closeAdminModal('adminIncidentModal')" aria-label="Close">×</button>
+            </div>
+            <form id="formAdminIncident" onsubmit="submitIncident(event)">
+                <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:16px;">
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Target Vehicle Plate or Subject Person</label>
+                        <input type="text" id="incTarget" class="filter-input" style="width:100%; text-transform:uppercase;" placeholder="e.g. KAA 123A or John Doe (Suspicious)" required>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Incident Category / Action Type</label>
+                        <select id="incType" class="filter-input" style="width:100%;" required>
+                            <option value="incident">General Incident / Disturbance</option>
+                            <option value="clamped">Vehicle Clamping (Physical clamp deployed)</option>
+                            <option value="security_concern">Security Concern / Suspicious Activity</option>
+                            <option value="theft_attempt">Theft / Break-in Attempt</option>
+                            <option value="damage">Property or Vehicle Damage</option>
+                            <option value="follow_up">Operational Follow-up / Watchlist</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Detailed Observation &amp; Facts</label>
+                        <textarea id="incNotes" class="filter-input" style="width:100%; height:95px;" placeholder="Describe what happened, bay location, actions taken, and who is handling." required maxlength="4000"></textarea>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" class="btn-primary" style="background:#fff; color:var(--text-sub); border:1px solid var(--border);" onclick="closeAdminModal('adminIncidentModal')">Cancel</button>
+                    <button type="submit" class="btn-primary" style="background:#dc2626;" id="btnSubmitInc">Broadcast &amp; Record Incident</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 2. Grant Additional Time Modal -->
+    <div id="adminAddTimeModal" class="admin-modal-overlay">
+        <div class="admin-modal" style="max-width:480px;">
+            <div class="modal-header">
+                <h3>⏱️ Grant Additional Parking Time</h3>
+                <button type="button" onclick="closeAdminModal('adminAddTimeModal')" aria-label="Close">×</button>
+            </div>
+            <form id="formAdminAddTime" onsubmit="submitAddTime(event)">
+                <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:16px;">
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Vehicle Plate Number</label>
+                        <input type="text" id="extPlate" class="filter-input" style="width:100%; text-transform:uppercase;" placeholder="e.g. KCA 456B" required>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Additional Extra Minutes</label>
+                        <select id="extMinutes" class="filter-input" style="width:100%;" required>
+                            <option value="30">+30 Minutes (Quick errand / Bank)</option>
+                            <option value="60" selected>+60 Minutes (1 Hour - Dining / Meeting)</option>
+                            <option value="90">+90 Minutes (1.5 Hours)</option>
+                            <option value="120">+120 Minutes (2 Hours - Cinema / Service)</option>
+                            <option value="180">+180 Minutes (3 Hours)</option>
+                            <option value="240">+240 Minutes (4 Hours)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Approval Reason / Tenant Authorization</label>
+                        <textarea id="extReason" class="filter-input" style="width:100%; height:75px;" placeholder="e.g. Cinema patron movie overstay approved by Manager." required maxlength="4000"></textarea>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" class="btn-primary" style="background:#fff; color:var(--text-sub); border:1px solid var(--border);" onclick="closeAdminModal('adminAddTimeModal')">Cancel</button>
+                    <button type="submit" class="btn-primary" style="background:#2563eb;" id="btnSubmitAddTime">Approve &amp; Relay to Guards</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 3. Flag / Blacklist Modal -->
+    <div id="adminBlacklistModal" class="admin-modal-overlay">
+        <div class="admin-modal" style="max-width:500px;">
+            <div class="modal-header">
+                <h3>⛔ Flag Vehicle / Subject to Watchlist</h3>
+                <button type="button" onclick="closeAdminModal('adminBlacklistModal')" aria-label="Close">×</button>
+            </div>
+            <form id="formAdminBlacklist" onsubmit="submitBlacklist(event)">
+                <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:16px;">
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Plate Number or Subject Identifier</label>
+                        <input type="text" id="blPlate" class="filter-input" style="width:100%; text-transform:uppercase;" placeholder="e.g. KDD 789C" required>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                        <div>
+                            <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Driver / Subject Name</label>
+                            <input type="text" id="blName" class="filter-input" style="width:100%;" placeholder="Optional">
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Phone Number</label>
+                            <input type="text" id="blPhone" class="filter-input" style="width:100%;" placeholder="Optional">
+                        </div>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Misconduct / Flag Reason</label>
+                        <textarea id="blReason" class="filter-input" style="width:100%; height:80px;" placeholder="State exact grounds for security restriction (e.g. Repeated non-payment, reckless driving, theft suspect)." required maxlength="4000"></textarea>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" class="btn-primary" style="background:#fff; color:var(--text-sub); border:1px solid var(--border);" onclick="closeAdminModal('adminBlacklistModal')">Cancel</button>
+                    <button type="submit" class="btn-primary" style="background:#7c3aed;" id="btnSubmitBlacklist">Enforce Flag &amp; Alert Terminals</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 4. Crisis Broadcast Modal -->
+    <div id="adminCrisisModal" class="admin-modal-overlay">
+        <div class="admin-modal" style="max-width:520px; border-top:4px solid #b91c1c;">
+            <div class="modal-header">
+                <h3 style="color:#b91c1c;">📣 Broadcast Crisis / Emergency Alert</h3>
+                <button type="button" onclick="closeAdminModal('adminCrisisModal')" aria-label="Close">×</button>
+            </div>
+            <form id="formAdminCrisis" onsubmit="submitCrisisBroadcast(event)">
+                <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:16px;">
+                    <p style="font-size:13px; color:var(--text-sub); margin:0;">
+                        This triggers an instant high-priority emergency banner and audible alarm across all guard tablets and management dashboards.
+                    </p>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Severity Level</label>
+                        <select id="crisisSeverity" class="filter-input" style="width:100%; font-weight:700;" required>
+                            <option value="CRITICAL">CODE RED: Critical Security Threat</option>
+                            <option value="LOCKDOWN">LOCKDOWN: Freeze All Exit &amp; Entrance Gates</option>
+                            <option value="EVACUATION">EVACUATION: Open All Boom Gates Immediately</option>
+                            <option value="WARNING">SECURITY WARNING: Heightened Alert / Search</option>
+                            <option value="INFO">OPERATIONAL NOTICE: Basement Wide Notice</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Broadcast Instructions to Guards</label>
+                        <textarea id="crisisMessage" class="filter-input" style="width:100%; height:90px;" placeholder="e.g. SUSPECT FLAGGED: Silver Toyota Premio KAA 123A attempt to exit. Hold at Gate 2 boom barrier immediately." required maxlength="500"></textarea>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" class="btn-primary" style="background:#fff; color:var(--text-sub); border:1px solid var(--border);" onclick="closeAdminModal('adminCrisisModal')">Cancel</button>
+                    <button type="submit" class="btn-primary" style="background:#b91c1c;" id="btnSubmitCrisis">TRANSMIT CRISIS BROADCAST</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 5. Resolve Incident Modal -->
+    <div id="adminResolveModal" class="admin-modal-overlay">
+        <div class="admin-modal" style="max-width:480px;">
+            <div class="modal-header">
+                <h3>✅ Resolve Incident &amp; Close Case</h3>
+                <button type="button" onclick="closeAdminModal('adminResolveModal')" aria-label="Close">×</button>
+            </div>
+            <form id="formAdminResolve" onsubmit="submitResolveIncident(event)">
+                <input type="hidden" id="resolveActionId">
+                <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:16px;">
+                    <div id="resolveTargetSummary" style="background:var(--bg-sub); padding:10px 12px; border-radius:6px; font-size:13px; font-weight:600;"></div>
+                    <div>
+                        <label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:4px;">Resolution Outcome &amp; Verification</label>
+                        <textarea id="resolveNotes" class="filter-input" style="width:100%; height:85px;" placeholder="Describe what was done, fee settlement if clamped, and how security verified resolution." required maxlength="4000"></textarea>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" class="btn-primary" style="background:#fff; color:var(--text-sub); border:1px solid var(--border);" onclick="closeAdminModal('adminResolveModal')">Cancel</button>
+                    <button type="submit" class="btn-primary btn-success" id="btnSubmitResolve">Authorize &amp; Close Case</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Bundled Libraries (No CDN!) -->
     <script src="../assets/vendor/chartjs/chart.umd.min.js"></script>
     <script src="../assets/vendor/gsap/gsap.min.js"></script>

@@ -9,6 +9,8 @@ let destChart = null;
 
 const STATE_ADMIN = {
     sessionQuickFilter: 'all',
+    opsFilter: 'all',
+    opsData: null,
     reconcileThreshold: null,
     reconcileMetrics: {},
     searchDebounceTimer: null,
@@ -40,6 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
     AdminTransport.schedule(async () => {
         const active = document.querySelector('.section-content.active')?.id;
         if (active === 'sec-overview') { const ok = await loadOverviewStats(); await loadHourlyChart(); return ok; }
+        if (active === 'sec-operations') return loadAdminOperations();
         if (active === 'sec-cloud') return loadCloudSyncStatus();
         if (active === 'sec-health') return loadHealthStatus();
         return true;
@@ -93,6 +96,9 @@ function navigateTo(sectionId) {
 
     // Load data for section smoothly
     switch (sectionId) {
+        case 'operations':
+            loadAdminOperations();
+            break;
         case 'overview':
             loadOverviewStats();
             loadHourlyChart();
@@ -1257,4 +1263,474 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#039;');
+}
+
+// --------------------------------------------------------------------
+// 14. OPERATIONS, CRISIS & INCIDENTS CONTROLLER
+// --------------------------------------------------------------------
+
+async function loadAdminOperations() {
+    const json = await apiFetch('../api/admin/incidents.php?action=list');
+    if (json.stale) return;
+    if (!json.ok || !json.data) {
+        const body = document.getElementById('opsTableBody');
+        if (body) body.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">${escapeHtml(json.error || 'Failed to load operations.')}</td></tr>`;
+        return false;
+    }
+
+    const data = json.data;
+    STATE_ADMIN.opsData = data;
+
+    // 1. Update KPIs
+    const kpi = data.kpi || {};
+    const setKpi = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val ?? 0); };
+    setKpi('opsKpiIncidents', kpi.open_incidents);
+    setKpi('opsKpiClamped', kpi.clamped_count);
+    setKpi('opsKpiExtensions', kpi.active_extensions);
+    setKpi('opsKpiBlacklisted', kpi.blacklisted_count);
+
+    // 2. Handle Crisis Banner
+    const banner = document.getElementById('adminCrisisBanner');
+    if (banner) {
+        if (data.crisis && data.crisis.is_active) {
+            banner.style.display = 'flex';
+            const title = document.getElementById('adminCrisisTitle');
+            const msg = document.getElementById('adminCrisisMsg');
+            const meta = document.getElementById('adminCrisisMeta');
+            if (title) title.textContent = `🚨 SECURITY CRISIS BROADCAST ACTIVE [${data.crisis.severity || 'CRITICAL'}]`;
+            if (msg) msg.textContent = data.crisis.message || '';
+            if (meta) meta.textContent = `Broadcast by ${data.crisis.broadcast_by || 'Command'} at ${data.crisis.timestamp || ''}`;
+        } else {
+            banner.style.display = 'none';
+        }
+    }
+
+    renderOpsTable();
+    return true;
+}
+
+function setOpsFilter(filter) {
+    STATE_ADMIN.opsFilter = filter;
+    document.querySelectorAll('#opsFilterPills .filter-pill-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-ofilter') === filter);
+    });
+    renderOpsTable();
+}
+
+function filterOpsTable() {
+    renderOpsTable();
+}
+
+function renderOpsTable() {
+    const body = document.getElementById('opsTableBody');
+    if (!body || !STATE_ADMIN.opsData) return;
+
+    const filter = STATE_ADMIN.opsFilter || 'all';
+    const query = (document.getElementById('opsSearchInput')?.value || '').trim().toLowerCase();
+    const incidents = STATE_ADMIN.opsData.incidents || [];
+    const extensions = STATE_ADMIN.opsData.extensions || [];
+    const blacklisted = STATE_ADMIN.opsData.blacklisted || [];
+
+    // Build unified operational items
+    let items = [];
+
+    // 1. From parking_actions (incidents, clampings, follow-ups, extensions recorded)
+    incidents.forEach(inc => {
+        const isOpen = !inc.resolved_at && ['incident', 'clamped', 'security_concern', 'theft_attempt', 'damage'].includes(inc.action_type);
+        items.push({
+            id: inc.id,
+            timestamp: inc.created_at,
+            plate: inc.plate_number || 'SUBJECT / GENERAL',
+            driver: inc.driver_name || '',
+            ticket: inc.ticket_id || '',
+            session_id: inc.session_id,
+            session_status: inc.session_status,
+            category: inc.action_type,
+            notes: inc.notes,
+            reported_by: inc.reported_by || 'Staff',
+            authorized_by: inc.authorized_by || '',
+            resolved_at: inc.resolved_at,
+            resolved_by: inc.resolved_by,
+            resolution_notes: inc.resolution_notes,
+            is_open: isOpen,
+            source: 'action'
+        });
+    });
+
+    // 2. Active extensions if not already present
+    if (filter === 'all' || filter === 'extensions') {
+        extensions.forEach(ext => {
+            const exists = items.some(i => i.session_id === ext.session_id && i.category === 'time_extended');
+            if (!exists) {
+                items.push({
+                    id: 'ext-' + ext.session_id,
+                    timestamp: ext.updated_at || ext.entry_time,
+                    plate: ext.plate_number || 'VEHICLE',
+                    driver: ext.driver_name || '',
+                    ticket: ext.ticket_id || '',
+                    session_id: ext.session_id,
+                    session_status: 'ACTIVE',
+                    category: 'extension',
+                    notes: `Extra time granted until ${ext.approved_until}. Reason: ${ext.reason}`,
+                    reported_by: ext.approved_by || 'Supervisor',
+                    authorized_by: ext.approved_by || 'Supervisor',
+                    is_open: false,
+                    is_active_extension: true,
+                    source: 'extension'
+                });
+            }
+        });
+    }
+
+    // 3. Blacklisted registry items
+    if (filter === 'all' || filter === 'blacklisted') {
+        blacklisted.forEach(bl => {
+            const exists = items.some(i => i.plate === bl.plate_number && i.category === 'blacklisted');
+            if (!exists) {
+                items.push({
+                    id: 'bl-' + bl.id,
+                    timestamp: bl.updated_at || 'Registered',
+                    plate: bl.plate_number,
+                    driver: bl.driver_name || bl.owner_name || '',
+                    ticket: '',
+                    session_id: 0,
+                    category: 'blacklisted',
+                    notes: bl.notes || 'Flagged for security restrictions',
+                    reported_by: 'Registry',
+                    authorized_by: 'Security Command',
+                    is_open: true,
+                    is_blacklist_record: true,
+                    source: 'blacklist'
+                });
+            }
+        });
+    }
+
+    // Filter by Pill
+    if (filter === 'incidents') {
+        items = items.filter(i => i.is_open && ['incident', 'security_concern', 'theft_attempt', 'damage'].includes(i.category));
+    } else if (filter === 'clamped') {
+        items = items.filter(i => i.category === 'clamped' && !i.resolved_at);
+    } else if (filter === 'extensions') {
+        items = items.filter(i => i.category === 'extension' || i.category === 'time_extended');
+    } else if (filter === 'blacklisted') {
+        items = items.filter(i => i.category === 'blacklisted' || i.is_blacklist_record);
+    } else if (filter === 'resolved') {
+        items = items.filter(i => i.resolved_at || i.category === 'clamp_released');
+    }
+
+    // Filter by Search Query
+    if (query) {
+        items = items.filter(i => {
+            return (i.plate && i.plate.toLowerCase().includes(query)) ||
+                   (i.driver && i.driver.toLowerCase().includes(query)) ||
+                   (i.notes && i.notes.toLowerCase().includes(query)) ||
+                   (i.ticket && i.ticket.toLowerCase().includes(query)) ||
+                   (i.reported_by && i.reported_by.toLowerCase().includes(query));
+        });
+    }
+
+    const badgeEl = document.getElementById('opsCountBadge');
+    if (badgeEl) badgeEl.textContent = `Showing ${items.length} records`;
+
+    if (!items.length) {
+        body.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-sub);">No operational incidents matching the selected criteria.</td></tr>`;
+        return;
+    }
+
+    body.innerHTML = items.map(item => {
+        let catBadge = '';
+        if (item.category === 'incident' || item.category === 'security_concern' || item.category === 'theft_attempt' || item.category === 'damage') {
+            catBadge = `<span class="badge-tag badge-incident">${escapeHtml(item.category.replace('_', ' '))}</span>`;
+        } else if (item.category === 'clamped') {
+            catBadge = `<span class="badge-tag badge-clamped">CLAMPED</span>`;
+        } else if (item.category === 'clamp_released') {
+            catBadge = `<span class="badge-tag badge-resolved">CLAMP RELEASED</span>`;
+        } else if (item.category === 'extension' || item.category === 'time_extended') {
+            catBadge = `<span class="badge-tag badge-extension">EXTRA TIME</span>`;
+        } else if (item.category === 'blacklisted') {
+            catBadge = `<span class="badge-tag badge-blacklist">BLACKLISTED</span>`;
+        } else {
+            catBadge = `<span class="badge-tag badge-active">${escapeHtml(item.category.replace('_', ' '))}</span>`;
+        }
+
+        let statusBadge = '';
+        if (item.resolved_at) {
+            statusBadge = `<span class="badge-tag badge-resolved">RESOLVED</span><div style="font-size:10px; color:var(--text-sub); margin-top:2px;">by ${escapeHtml(item.resolved_by || 'Staff')}</div>`;
+        } else if (item.is_open) {
+            statusBadge = `<span class="badge-tag badge-open">OPEN CASE</span>`;
+        } else if (item.is_active_extension) {
+            statusBadge = `<span class="badge-tag badge-active">ACTIVE EXT</span>`;
+        } else {
+            statusBadge = `<span class="badge-tag" style="background:#f3f4f6; color:#4b5563;">RECORDED</span>`;
+        }
+
+        let actionBtns = '';
+        if (!item.resolved_at && item.source === 'action' && ['incident', 'clamped', 'security_concern', 'theft_attempt', 'damage'].includes(item.category)) {
+            actionBtns += `<button type="button" class="btn-micro btn-micro-resolve" onclick="openResolveModal(${item.id}, '${escapeHtml(item.category)}', '${escapeHtml(item.plate)}')">Resolve</button>`;
+        }
+        if (item.plate && item.plate !== 'SUBJECT / GENERAL') {
+            actionBtns += `<button type="button" class="btn-micro btn-micro-extend" title="Add extra time" onclick="openAddTimeModal('${escapeHtml(item.plate)}')">+Time</button>`;
+            if (item.is_blacklist_record || item.category === 'blacklisted') {
+                actionBtns += `<button type="button" class="btn-micro btn-micro-unblacklist" title="Lift restriction" onclick="unblacklistVehicle('${escapeHtml(item.plate)}')">Unflag</button>`;
+            } else {
+                actionBtns += `<button type="button" class="btn-micro btn-micro-blacklist" title="Add to blacklist" onclick="openBlacklistModal('${escapeHtml(item.plate)}')">Flag</button>`;
+            }
+        }
+
+        const dateStr = item.timestamp ? item.timestamp.substring(5, 16) : '--';
+
+        return `<tr>
+            <td style="white-space:nowrap; font-size:12px; font-weight:600;">${escapeHtml(dateStr)}</td>
+            <td>
+                <strong style="font-family:monospace; font-size:13px; color:#0f172a;">${escapeHtml(item.plate)}</strong>
+                ${item.driver ? `<div style="font-size:11px; color:var(--text-sub);">${escapeHtml(item.driver)}</div>` : ''}
+                ${item.ticket ? `<div style="font-size:10px; color:#64748b;">Ticket #${escapeHtml(item.ticket)}</div>` : ''}
+            </td>
+            <td>${catBadge}</td>
+            <td style="max-width:320px; font-size:12px; line-height:1.4;">
+                <div style="word-break:break-word;">${escapeHtml(item.notes)}</div>
+                ${item.resolution_notes ? `<div style="margin-top:4px; padding:4px 8px; background:#f0fdf4; border-left:2px solid #22c55e; font-size:11px; color:#15803d;"><strong>Outcome:</strong> ${escapeHtml(item.resolution_notes)}</div>` : ''}
+            </td>
+            <td style="font-size:11px; color:var(--text-sub);">
+                <div><strong>By:</strong> ${escapeHtml(item.reported_by)}</div>
+                ${item.authorized_by ? `<div><strong>Auth:</strong> ${escapeHtml(item.authorized_by)}</div>` : ''}
+            </td>
+            <td>${statusBadge}</td>
+            <td style="text-align:right; white-space:nowrap;">${actionBtns}</td>
+        </tr>`;
+    }).join('');
+}
+
+// Modal Openers
+function openReportIncidentModal(plate = '') {
+    const modal = document.getElementById('adminIncidentModal');
+    if (!modal) return;
+    const targetInput = document.getElementById('incTarget');
+    if (targetInput) targetInput.value = plate || '';
+    document.getElementById('incNotes').value = '';
+    modal.classList.add('open');
+    if (plate) document.getElementById('incNotes').focus();
+    else targetInput.focus();
+}
+
+function openAddTimeModal(plate = '') {
+    const modal = document.getElementById('adminAddTimeModal');
+    if (!modal) return;
+    const plateInput = document.getElementById('extPlate');
+    if (plateInput) plateInput.value = plate || '';
+    document.getElementById('extReason').value = '';
+    modal.classList.add('open');
+    if (plate) document.getElementById('extReason').focus();
+    else plateInput.focus();
+}
+
+function openBlacklistModal(plate = '') {
+    const modal = document.getElementById('adminBlacklistModal');
+    if (!modal) return;
+    const plateInput = document.getElementById('blPlate');
+    if (plateInput) plateInput.value = plate || '';
+    document.getElementById('blReason').value = '';
+    modal.classList.add('open');
+    if (plate) document.getElementById('blReason').focus();
+    else plateInput.focus();
+}
+
+function openCrisisModal() {
+    const modal = document.getElementById('adminCrisisModal');
+    if (modal) {
+        document.getElementById('crisisMessage').value = '';
+        modal.classList.add('open');
+        document.getElementById('crisisMessage').focus();
+    }
+}
+
+function openResolveModal(actionId, type, plate) {
+    const modal = document.getElementById('adminResolveModal');
+    if (!modal) return;
+    document.getElementById('resolveActionId').value = String(actionId);
+    document.getElementById('resolveNotes').value = '';
+    const summary = document.getElementById('resolveTargetSummary');
+    if (summary) {
+        summary.innerHTML = `Resolving: <strong>${escapeHtml(type.replace('_', ' ').toUpperCase())}</strong> on <strong>${escapeHtml(plate || 'Session')}</strong> (Action #${actionId})`;
+    }
+    modal.classList.add('open');
+    document.getElementById('resolveNotes').focus();
+}
+
+// Form Handlers
+async function submitIncident(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitInc');
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = {
+            plate_number: document.getElementById('incTarget').value.trim(),
+            type: document.getElementById('incType').value,
+            notes: document.getElementById('incNotes').value.trim()
+        };
+
+        const res = await apiFetch('../api/admin/incidents.php?action=create_incident', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            closeAdminModal('adminIncidentModal');
+            await loadAdminOperations();
+        } else {
+            alert(res.error || 'Failed to submit incident.');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function submitAddTime(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitAddTime');
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = {
+            plate_number: document.getElementById('extPlate').value.trim(),
+            minutes: parseInt(document.getElementById('extMinutes').value, 10),
+            reason: document.getElementById('extReason').value.trim()
+        };
+
+        const res = await apiFetch('../api/admin/incidents.php?action=extend_time', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            closeAdminModal('adminAddTimeModal');
+            await loadAdminOperations();
+        } else {
+            alert(res.error || 'Failed to approve extension.');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function submitBlacklist(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitBlacklist');
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = {
+            plate_number: document.getElementById('blPlate').value.trim(),
+            driver_name: document.getElementById('blName').value.trim(),
+            driver_phone: document.getElementById('blPhone').value.trim(),
+            reason: document.getElementById('blReason').value.trim()
+        };
+
+        const res = await apiFetch('../api/admin/incidents.php?action=blacklist', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            closeAdminModal('adminBlacklistModal');
+            await loadAdminOperations();
+        } else {
+            alert(res.error || 'Failed to flag vehicle to blacklist.');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function unblacklistVehicle(plate) {
+    if (!confirm(`Are you sure you want to lift the blacklist restriction for ${plate}?`)) return;
+
+    const res = await apiFetch('../api/admin/incidents.php?action=unblacklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plate_number: plate, reason: 'Restriction lifted by supervisor' })
+    });
+
+    if (res.ok) {
+        await loadAdminOperations();
+    } else {
+        alert(res.error || 'Failed to lift restriction.');
+    }
+}
+
+async function submitCrisisBroadcast(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitCrisis');
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = {
+            severity: document.getElementById('crisisSeverity').value,
+            message: document.getElementById('crisisMessage').value.trim()
+        };
+
+        const res = await apiFetch('../api/admin/incidents.php?action=crisis_broadcast', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            closeAdminModal('adminCrisisModal');
+            await loadAdminOperations();
+        } else {
+            alert(res.error || 'Failed to broadcast crisis alert.');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function clearCrisisBroadcast() {
+    if (!confirm('Are you sure you want to stand down and clear the active crisis alert?')) return;
+
+    const res = await apiFetch('../api/admin/incidents.php?action=clear_crisis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+    });
+
+    if (res.ok) {
+        await loadAdminOperations();
+    } else {
+        alert(res.error || 'Failed to clear crisis alert.');
+    }
+}
+
+async function submitResolveIncident(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitResolve');
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = {
+            action_id: parseInt(document.getElementById('resolveActionId').value, 10),
+            resolution_notes: document.getElementById('resolveNotes').value.trim()
+        };
+
+        const res = await apiFetch('../api/admin/incidents.php?action=resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            closeAdminModal('adminResolveModal');
+            await loadAdminOperations();
+        } else {
+            alert(res.error || 'Failed to resolve incident.');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
 }

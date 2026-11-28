@@ -274,6 +274,11 @@ const GuardLive = (() => {
             offset = data.server_timestamp * 1000 - Date.now();
             updateOccupancyDisplay(data.stats);
             deviceState = data.devices || {};
+            if (data.crisis && data.crisis.is_active) {
+                if (typeof showCrisisBanner === 'function') showCrisisBanner(data.crisis);
+            } else {
+                if (typeof hideCrisisBanner === 'function') hideCrisisBanner();
+            }
             for (const event of data.events || []) {
                 if (Number(event.id) <= STATE.lastEventId) continue;
                 // Queue and roster changes are reconciled from authoritative snapshots.

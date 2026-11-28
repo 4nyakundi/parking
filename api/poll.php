@@ -102,12 +102,19 @@ try {
         ];
     }
 
+    // 6. Active Crisis Alert
+    $crisisStmt = $db->query('SELECT value FROM system_settings WHERE `key` = "active_crisis_alert" LIMIT 1');
+    $crisisVal = $crisisStmt ? $crisisStmt->fetchColumn() : null;
+    $crisisData = $crisisVal ? json_decode((string)$crisisVal, true) : null;
+    $crisis = ($crisisData && !empty($crisisData['is_active'])) ? $crisisData : null;
+
     echo json_encode([
         'ok'            => true,
         'last_event_id' => $maxId,
         'server_timestamp' => time(),
         'reset_required' => $sinceId > $currentEventId,
         'events'        => $events,
+        'crisis'        => $crisis,
         'stats'         => [
             'capacity'          => $capacity,
             'occupied'          => $occupied,

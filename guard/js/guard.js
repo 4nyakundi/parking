@@ -547,6 +547,23 @@ function logActivity(message, type = 'ok') {
     while (log.children.length > 40) log.removeChild(log.lastChild);
 }
 
+function showCrisisBanner(crisis) {
+    const banner = document.getElementById('crisisAlertBanner');
+    if (!banner || !crisis) return;
+    const title = document.getElementById('crisisTitle');
+    const msg = document.getElementById('crisisMessage');
+    const meta = document.getElementById('crisisMeta');
+    if (title) title.textContent = `🚨 SECURITY CRISIS ALERT [${crisis.severity || 'CRITICAL'}]`;
+    if (msg) msg.textContent = crisis.message || '';
+    if (meta) meta.textContent = `Broadcast by ${crisis.broadcast_by || 'Admin'} at ${crisis.timestamp || ''}`;
+    banner.style.display = 'flex';
+}
+
+function hideCrisisBanner() {
+    const banner = document.getElementById('crisisAlertBanner');
+    if (banner) banner.style.display = 'none';
+}
+
 // --------------------------------------------------------------------
 // Event Router
 // --------------------------------------------------------------------
@@ -556,6 +573,39 @@ function handleServerEvent(event) {
     switch (event.type) {
         case 'vehicle_restricted':
             if(typeof ParkingAlerts!=='undefined')ParkingAlerts.show(p);
+            break;
+        case 'crisis_alert':
+            playAlertChime();
+            showCrisisBanner(p);
+            logActivity(`🚨 CRISIS BROADCAST [${p.severity || 'ALERT'}]: ${p.message || ''}`, 'warn');
+            break;
+        case 'crisis_cleared':
+            hideCrisisBanner();
+            logActivity('Crisis alert cleared. Normal operational status restored.', 'ok');
+            break;
+        case 'incident_reported':
+            playAlertChime();
+            if (typeof GuardLive !== 'undefined') GuardLive.snapshot();
+            logActivity(`🚨 Incident Reported: ${p.plate_number || 'General'} (${(p.action_type || '').replace('_', ' ')})`, 'warn');
+            break;
+        case 'incident_resolved':
+            playSuccessChime();
+            if (typeof GuardLive !== 'undefined') GuardLive.snapshot();
+            logActivity(`Incident resolved: ${p.plate_number || 'Session'}`, 'ok');
+            break;
+        case 'vehicle_extended':
+            playDingSound();
+            if (typeof GuardLive !== 'undefined') GuardLive.snapshot();
+            logActivity(`⏱️ Extra time approved: ${p.plate_number} (+${p.minutes}m)`, 'ok');
+            break;
+        case 'vehicle_blacklisted':
+            playAlertChime();
+            if (typeof GuardLive !== 'undefined') GuardLive.snapshot();
+            logActivity(`⛔ BLACKLIST WARNING: ${p.plate_number} added to watchlist!`, 'warn');
+            break;
+        case 'vehicle_unblacklisted':
+            if (typeof GuardLive !== 'undefined') GuardLive.snapshot();
+            logActivity(`Blacklist restriction lifted for ${p.plate_number}`, 'ok');
             break;
         case 'new_request':
             playDingSound();
