@@ -499,6 +499,15 @@ try {
     $db->commit();
     if ($cloudSyncSessionId !== null) {
         CloudSyncService::syncSession($cloudSyncSessionId);
+    } elseif ($camera === 'entrance' && PHP_SAPI !== 'cli' && !empty($config['cloud_sync']['enabled'])) {
+        // Fast non-blocking relay so drivers scanning the QR code on the live domain see their vehicle right away.
+        CloudSyncService::pushEntranceDetection([
+            'plate_raw'     => $rawPlate,
+            'plate_clean'   => $cleanPlate,
+            'confidence'    => $confidence,
+            'snapshot_path' => $relSnapshotPath,
+            'created_at'    => date('Y-m-d H:i:s'),
+        ]);
     }
 
     echo json_encode([

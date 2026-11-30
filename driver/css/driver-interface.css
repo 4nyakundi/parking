@@ -25,6 +25,18 @@
 .btn-select-car { min-height: 38px; height: auto; border-radius: 8px; font-size: 11px; text-transform: none; letter-spacing: 0; }
 .cam-car-card.selected { border-color: #116fc7; box-shadow: 0 0 0 2px #116fc733; }
 .cam-section-footer { flex-wrap: wrap; gap: 8px; border-top-color: #cfdfef; padding-top: 12px; }
+.cam-live-meta { font-size: 11px; font-weight: 600; color: #365d82; background: #eaf3fd; border: 1px solid #d1e3f6; border-radius: 7px; padding: 6px 10px; line-height: 1.4; }
+.cam-live-meta.is-online { color: #0b5d3b; background: #ecfdf5; border-color: #a7f3d0; }
+.live-pulse-dot.warn { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
+.cam-empty-state { display: none; background: #ffffff; border: 1px dashed #b9d4ee; border-radius: 10px; padding: 14px; text-align: center; }
+.cam-empty-title { font-size: 12.5px; font-weight: 800; color: #116fc7; margin-bottom: 4px; }
+.cam-empty-desc { font-size: 11.5px; color: #486987; line-height: 1.5; }
+.cam-car-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: #55718d; font-weight: 700; }
+.cam-car-type-badge { background: #eaf3fd; color: #116fc7; border: 1px solid #c7def5; padding: 1px 6px; border-radius: 4px; font-weight: 800; }
+.cam-car-source-label { color: #647d99; font-weight: 600; }
+.cam-car-status-pill.inside { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.cam-car-card.is-inside { border-color: #a7f3d0; background: #fafefc; }
+@keyframes refreshSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .btn-manual-toggle { min-height: 36px; }
 .form-section-label { font-size: 10px; letter-spacing: .07em; color: #486987; }
 .field label { font-size: 11px; letter-spacing: .02em; text-transform: none; color: #486987; }

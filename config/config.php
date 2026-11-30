@@ -154,8 +154,8 @@ $config = [
         'endpoint'         => 'https://mombasamall.co.ke/parking/cloud/api/ingest.php',
         'api_key'          => '',
         'hmac_secret'      => '',
-        'interval_minutes' => 1,
-        'batch_size'       => 50,
+        'interval_minutes' => 2,
+        'batch_size'       => 100,
         'timeout_seconds'  => 15,
     ],
 

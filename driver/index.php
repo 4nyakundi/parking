@@ -778,28 +778,35 @@
             </div>
 
             <!-- Camera Live Detection & Vehicle Selection Strip for Arriving Drivers -->
-            <div id="camDetectedSection" class="cam-detected-section" style="display:none;">
+            <div id="camDetectedSection" class="cam-detected-section">
                 <div class="cam-section-header">
                     <div class="cam-header-title">
-                        <span class="live-pulse-dot"></span>
-                        <span>Entrance arrivals &bull; Select your vehicle</span>
-                        <span class="cam-count-chip" id="camCarsCountBadge">0 Cars</span>
+                        <span class="live-pulse-dot" id="camLivePulseDot"></span>
+                        <span>Incoming Camera &bull; Gate 1 Arrivals</span>
+                        <span class="cam-count-chip" id="camCarsCountBadge">Checking…</span>
                     </div>
                     <button type="button" class="btn-cam-refresh" id="btnCamRefresh" onclick="fetchCameraDetectedPlate(true)" title="Check entrance camera again for latest captures">
                         <svg class="i-icon-cam-sync" viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" fill="none" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                         <span>Refresh</span>
                     </button>
                 </div>
-                <p class="cam-section-hint">Select your vehicle captured by the entrance camera to auto-fill your plate number:</p>
+                <div class="cam-live-meta" id="camLiveMeta">Connecting to Gate 1 entrance camera feed…</div>
+                <p class="cam-section-hint" id="camSectionHint">Tap your vehicle read by the incoming entrance camera to auto-fill your number plate:</p>
 
-                <!-- Horizontal scrollable list of detected vehicles -->
+                <!-- Detected vehicles grid -->
                 <div class="cam-cars-carousel" id="camCarsCarousel">
                     <!-- Populated dynamically by driver.js with detected cars -->
                 </div>
 
+                <!-- Friendly standby card when no car has passed Gate 1 in the last 10 minutes -->
+                <div class="cam-empty-state" id="camEmptyState">
+                    <div class="cam-empty-title">Entrance Camera Ready &amp; Listening</div>
+                    <div class="cam-empty-desc">Vehicles detected at Gate 1 appear here automatically every few seconds. If your plate is not listed yet, tap <strong>Refresh</strong> or enter it below.</div>
+                </div>
+
                 <!-- Footer helper with manual entry fallback link -->
                 <div class="cam-section-footer">
-                    <span class="cam-footer-note">Don't see your car in the camera list?</span>
+                    <span class="cam-footer-note">Auto-updates every 5s &bull; Don't see your car?</span>
                     <button type="button" class="btn-manual-toggle" onclick="focusManualPlateInput()">Enter Plate Manually &darr;</button>
                 </div>
             </div>

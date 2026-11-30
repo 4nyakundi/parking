@@ -43,7 +43,7 @@ if (empty($providedSig) || $hmacSecret === '' || !hash_equals($expectedSig, (str
 
 // 4. Parse JSON payload
 $data = json_decode($rawBody, true);
-if (!is_array($data) || (!isset($data['sessions']) && !isset($data['vehicles']) && empty($data['heartbeat']))) {
+if (!is_array($data) || (!isset($data['sessions']) && !isset($data['vehicles']) && !isset($data['alpr_detections']) && empty($data['heartbeat']))) {
     http_response_code(400);
     echo json_encode(['ok' => false, 'error' => 'Malformed JSON payload structure.']);
     exit;
@@ -315,18 +315,20 @@ try {
         }
     }
 
-    // Mirror recent entrance camera plates for public QR driver auto-selection
+    // Mirror recent camera plates for public QR driver auto-selection & live telemetry
     if ($hasAlprTable && $alprDetections) {
-        $chkAlpr = $pdo->prepare('SELECT 1 FROM alpr_detections WHERE camera = "entrance" AND plate_clean = ? AND created_at = ? LIMIT 1');
-        $insAlpr = $pdo->prepare('INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, created_at) VALUES ("entrance", ?, ?, ?, ?, ?)');
+        $chkAlpr = $pdo->prepare('SELECT 1 FROM alpr_detections WHERE camera = ? AND plate_clean = ? AND created_at = ? LIMIT 1');
+        $insAlpr = $pdo->prepare('INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, created_at) VALUES (?, ?, ?, ?, ?, ?)');
         foreach ($alprDetections as $det) {
             if (!is_array($det) || empty($det['plate_clean']) || empty($det['created_at'])) continue;
+            $camRole = strtolower((string)($det['camera'] ?? 'entrance')) === 'exit' ? 'exit' : 'entrance';
             $plateClean = substr((string)preg_replace('/[^A-Z0-9]/', '', strtoupper((string)$det['plate_clean'])), 0, 20);
             if ($plateClean === '') continue;
-            $chkAlpr->execute([$plateClean, $det['created_at']]);
+            $chkAlpr->execute([$camRole, $plateClean, $det['created_at']]);
             if (!$chkAlpr->fetchColumn()) {
                 $snapVal = $det['snapshot_url'] ?? $det['snapshot_key'] ?? $det['snapshot_path'] ?? null;
                 $insAlpr->execute([
+                    $camRole,
                     substr((string)($det['plate_raw'] ?? $plateClean), 0, 30),
                     $plateClean,
                     min(1.00, max(0.00, (float)($det['confidence'] ?? 0.90))),

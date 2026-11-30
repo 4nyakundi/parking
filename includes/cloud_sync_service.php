@@ -50,7 +50,88 @@ class CloudSyncService
         }
     }
 
-    public static function syncPendingBatch(int $limit = 50): array
+    /**
+     * Fast, non-blocking relay of a fresh incoming entrance camera read to the live domain
+     * so drivers opening the online QR portal see their vehicle within seconds (while the
+     * 2-minute scheduled worker guarantees full reconciliation & catch-up).
+     *
+     * @param array<string, mixed> $detection
+     */
+    public static function pushEntranceDetection(array $detection): bool
+    {
+        try {
+            $config = get_config();
+            if (empty($config['cloud_sync']['enabled'])) {
+                return false;
+            }
+
+            $plateClean = strtoupper((string)preg_replace('/[^A-Z0-9]/', '', (string)($detection['plate_clean'] ?? '')));
+            if ($plateClean === '') {
+                return false;
+            }
+
+            $db = get_db();
+            $detRecord = [
+                'camera'        => 'entrance',
+                'plate_raw'     => (string)($detection['plate_raw'] ?? $plateClean),
+                'plate_clean'   => $plateClean,
+                'confidence'    => (float)($detection['confidence'] ?? 0.95),
+                'snapshot_path' => $detection['snapshot_path'] ?? null,
+                'created_at'    => (string)($detection['created_at'] ?? date('Y-m-d H:i:s')),
+            ];
+
+            $sessions = [];
+            $alprDetections = [$detRecord];
+            $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
+            $deviceHealth = self::fetchDeviceHealth($db);
+            $pulledRequests = 0;
+
+            return self::transmitRecords(
+                [],
+                [],
+                $deviceHealth,
+                $alprDetections,
+                $mediaAssets,
+                true,
+                $pulledRequests,
+                4
+            );
+        } catch (Throwable $e) {
+            error_log('CloudSyncService::pushEntranceDetection Error: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Return local synchronization backlog counts for monitoring & bulk backfill.
+     *
+     * @return array<string, mixed>
+     */
+    public static function getBacklogStats(): array
+    {
+        $db = get_db();
+        self::ensureStateTable($db);
+        self::ensureMediaTable($db);
+
+        $totalSessions = (int)$db->query('SELECT COUNT(*) FROM parking_sessions')->fetchColumn();
+        $unsyncedSessions = (int)$db->query('SELECT COUNT(*) FROM parking_sessions WHERE synced_to_cloud = 0')->fetchColumn();
+        $totalVehicles = (int)$db->query('SELECT COUNT(*) FROM registered_vehicles')->fetchColumn();
+        $vehicleCursor = (int)self::getState($db, 'registered_vehicle_cursor', '0');
+        $maxVehicleId = (int)($db->query('SELECT COALESCE(MAX(id), 0) FROM registered_vehicles')->fetchColumn() ?: 0);
+
+        return [
+            'total_sessions'    => $totalSessions,
+            'unsynced_sessions' => $unsyncedSessions,
+            'synced_sessions'   => max(0, $totalSessions - $unsyncedSessions),
+            'total_vehicles'    => $totalVehicles,
+            'vehicle_cursor'    => $vehicleCursor,
+            'max_vehicle_id'    => $maxVehicleId,
+            'uploaded_media'    => self::uploadedMediaCount(),
+            'last_success_at'   => self::lastSuccessfulSyncAt(),
+        ];
+    }
+
+    public static function syncPendingBatch(int $limit = 100, bool $sessionsOnly = false): array
     {
         if ($limit < 1 || $limit > 500) {
             return ['ok' => false, 'error' => 'Segment size must be between 1 and 500 records.'];
@@ -66,7 +147,7 @@ class CloudSyncService
             self::ensureStateTable($db);
             self::ensureMediaTable($db);
 
-            $sessionLimit = (int)ceil($limit / 2);
+            $sessionLimit = $sessionsOnly ? $limit : (int)ceil($limit / 2);
             // Always prioritize live ACTIVE and newest unsynced sessions first
             $sessions = self::fetchPendingSessions($db, $sessionLimit);
             $sessionBackfill = false;
@@ -80,7 +161,7 @@ class CloudSyncService
                 }
             }
 
-            $vehicleLimit = max(0, $limit - count($sessions));
+            $vehicleLimit = $sessionsOnly ? 0 : max(0, $limit - count($sessions));
             $vehicles = $vehicleLimit > 0 ? self::nextVehicleBatch($db, $vehicleLimit) : [];
             $deviceHealth = self::fetchDeviceHealth($db);
             $alprDetections = self::fetchRecentEntrancePlates($db);
@@ -161,7 +242,9 @@ class CloudSyncService
             $stmt = $db->prepare('SELECT state_value FROM ' . self::STATE_TABLE . ' WHERE state_key = ? FOR UPDATE');
             $stmt->execute(['scheduled_last_attempt']);
             $lastAttempt = (int)$stmt->fetchColumn();
-            $remaining = ($lastAttempt + ($intervalMinutes * 60)) - time();
+            // Allow a small 10-second tolerance so Windows Task Scheduler 2-minute triggers never skip due to clock jitter.
+            $graceSeconds = min(10, max(0, (int)floor($intervalMinutes * 60 * 0.1)));
+            $remaining = ($lastAttempt + ($intervalMinutes * 60) - $graceSeconds) - time();
             if ($remaining > 0) {
                 $db->commit();
                 return ['due' => false, 'seconds_remaining' => $remaining];
@@ -464,12 +547,12 @@ class CloudSyncService
     {
         try {
             return $db->query('
-                SELECT plate_raw, plate_clean, confidence, snapshot_path, created_at
+                SELECT camera, plate_raw, plate_clean, confidence, snapshot_path, created_at
                 FROM alpr_detections
                 WHERE camera = "entrance"
-                  AND created_at > DATE_SUB(NOW(), INTERVAL 10 MINUTE)
+                  AND created_at > DATE_SUB(NOW(), INTERVAL 15 MINUTE)
                 ORDER BY id DESC
-                LIMIT 15
+                LIMIT 25
             ')->fetchAll();
         } catch (Throwable) {
             return [];
@@ -484,12 +567,31 @@ class CloudSyncService
         $checkRecent = $db->prepare('
             SELECT 1 FROM visitors
             WHERE plate_number = ? AND driver_phone = ?
+              AND source = "self_signin"
               AND created_at > DATE_SUB(NOW(), INTERVAL 60 MINUTE)
             LIMIT 1
         ');
+        $findCameraPending = $db->prepare('
+            SELECT id FROM visitors
+            WHERE plate_number = ? AND status = "PENDING"
+              AND created_at > DATE_SUB(NOW(), INTERVAL 45 MINUTE)
+            ORDER BY id DESC
+            LIMIT 1
+        ');
+        $updatePending = $db->prepare('
+            UPDATE visitors
+            SET driver_name = ?, driver_phone = ?, destination = ?, source = "self_signin", alpr_verified = 1
+            WHERE id = ?
+        ');
         $insert = $db->prepare('
             INSERT INTO visitors (plate_number, driver_name, driver_phone, destination, source, status, alpr_verified, created_at)
-            VALUES (?, ?, ?, ?, "self_signin", "PENDING", 0, ?)
+            VALUES (?, ?, ?, ?, "self_signin", "PENDING", ?, ?)
+        ');
+        $checkAlpr = $db->prepare('
+            SELECT 1 FROM alpr_detections
+            WHERE camera = "entrance" AND plate_clean = ?
+              AND created_at > DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+            LIMIT 1
         ');
 
         if (is_file(__DIR__ . '/events.php')) {
@@ -511,28 +613,52 @@ class CloudSyncService
             $checkRecent->execute([$plate, $phone]);
             if ($checkRecent->fetchColumn()) continue;
 
+            $driverName = mb_substr((string)$req['driver_name'], 0, 100);
+            $driverPhone = mb_substr($phone, 0, 20);
+            $destination = mb_substr((string)($req['destination'] ?? 'Mombasa Mall'), 0, 100);
             $createdAt = !empty($req['created_at']) ? (string)$req['created_at'] : date('Y-m-d H:i:s');
-            $insert->execute([
-                $plate,
-                mb_substr((string)$req['driver_name'], 0, 100),
-                mb_substr($phone, 0, 20),
-                mb_substr((string)($req['destination'] ?? 'Mombasa Mall'), 0, 100),
-                $createdAt,
-            ]);
-            $newId = (int)$db->lastInsertId();
+
+            // Seamlessly enrich an existing camera-detected pending entry rather than creating a duplicate row.
+            $findCameraPending->execute([$plate]);
+            $existingPendingId = (int)($findCameraPending->fetchColumn() ?: 0);
+            $isUpdate = false;
+
+            if ($existingPendingId > 0) {
+                $updatePending->execute([$driverName, $driverPhone, $destination, $existingPendingId]);
+                $newId = $existingPendingId;
+                $isUpdate = true;
+            } else {
+                $checkAlpr->execute([$plate]);
+                $alprVerified = $checkAlpr->fetchColumn() ? 1 : 0;
+                $insert->execute([
+                    $plate,
+                    $driverName,
+                    $driverPhone,
+                    $destination,
+                    $alprVerified,
+                    $createdAt,
+                ]);
+                $newId = (int)$db->lastInsertId();
+            }
             $imported++;
 
             if (function_exists('fire_event')) {
-                fire_event('new_request', [
+                $evtPayload = [
                     'request_id'      => $newId,
                     'plate_number'    => $plate,
                     'formatted_plate' => class_exists('PlateHelper') ? PlateHelper::format($plate) : $plate,
-                    'driver_name'     => (string)$req['driver_name'],
-                    'driver_phone'    => $phone,
-                    'destination'     => (string)($req['destination'] ?? 'Mombasa Mall'),
+                    'driver_name'     => $driverName,
+                    'driver_phone'    => $driverPhone,
+                    'destination'     => $destination,
                     'source'          => 'self_signin',
+                    'alpr_verified'   => true,
+                    'is_update'       => $isUpdate,
                     'created_at'      => date('H:i:s', strtotime($createdAt)),
-                ]);
+                ];
+                fire_event('new_request', $evtPayload);
+                if ($isUpdate) {
+                    fire_event('request_updated', $evtPayload);
+                }
             }
         }
         return $imported;
@@ -545,7 +671,8 @@ class CloudSyncService
         array $alprDetections = [],
         array $mediaAssets = [],
         bool $heartbeat = false,
-        int &$pulledRequests = 0
+        int &$pulledRequests = 0,
+        ?int $timeoutOverride = null
     ): bool {
         if (!$sessions && !$vehicles && !$mediaAssets && !$heartbeat) {
             return true;
@@ -591,13 +718,18 @@ class CloudSyncService
                 $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
                 $signature = hash_hmac('sha256', $jsonPayload, $hmacSecret);
 
+                $timeoutSec = $timeoutOverride !== null
+                    ? max(2, min(30, $timeoutOverride))
+                    : (int)($cloudCfg['timeout_seconds'] ?? 15);
+                $connectTimeoutSec = min(5, $timeoutSec);
+
                 $ch = curl_init($endpoint);
                 curl_setopt_array($ch, [
                     CURLOPT_POST           => true,
                     CURLOPT_POSTFIELDS     => $jsonPayload,
                     CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_TIMEOUT        => (int)($cloudCfg['timeout_seconds'] ?? 15),
-                    CURLOPT_CONNECTTIMEOUT => 5,
+                    CURLOPT_TIMEOUT        => $timeoutSec,
+                    CURLOPT_CONNECTTIMEOUT => $connectTimeoutSec,
                     CURLOPT_SSL_VERIFYPEER => true,
                     CURLOPT_HTTPHEADER     => [
                         'Content-Type: application/json; charset=utf-8',

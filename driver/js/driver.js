@@ -156,8 +156,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 8. Automatically query entrance camera for arriving vehicle plate
-    fetchCameraDetectedPlate();
+    // 8. Automatically query entrance camera for arriving vehicle plates & keep live-polling every 5s
+    fetchCameraDetectedPlate(false);
+    startCameraLivePolling();
 
     // 9. Sync plate input typing with camera carousel cards
     const plateIn = document.getElementById('inputPlate');
@@ -178,11 +179,53 @@ document.addEventListener('DOMContentLoaded', () => {
 let detectedCameraCars = [];
 let selectedCameraCar = null;
 let driverCountdownTimer = null;
+let cameraPollTimer = null;
+let lastCameraSignature = '';
+let cameraFetchInFlight = false;
+
+/**
+ * Keep the incoming camera feed synchronized smoothly every 5 seconds
+ * without polling while the browser tab is hidden.
+ */
+function startCameraLivePolling() {
+    if (cameraPollTimer) clearInterval(cameraPollTimer);
+    cameraPollTimer = setInterval(() => {
+        if (!document.hidden && !cameraFetchInFlight) {
+            fetchCameraDetectedPlate(false);
+        }
+    }, 5000);
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !cameraFetchInFlight) {
+            fetchCameraDetectedPlate(false);
+        }
+    });
+}
+
+function formatSyncAge(seconds) {
+    if (seconds === null || seconds === undefined || Number.isNaN(Number(seconds))) return '';
+    const s = Math.max(0, Number(seconds));
+    if (s < 60) return `${s}s ago`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ago`;
+    return `${Math.floor(m / 60)}h ${m % 60}m ago`;
+}
+
+function escapeDriverHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 /**
  * Fetch list of vehicles detected by Gate 1 Entrance Camera
  */
 async function fetchCameraDetectedPlate(manualTrigger = false) {
+    if (cameraFetchInFlight && !manualTrigger) return;
+    cameraFetchInFlight = true;
     try {
         const btnRefresh = document.getElementById('btnCamRefresh');
         if (manualTrigger && btnRefresh) {
@@ -190,46 +233,101 @@ async function fetchCameraDetectedPlate(manualTrigger = false) {
             setTimeout(() => btnRefresh.classList.remove('rotating'), 650);
         }
 
-        const res = await fetch('../api/driver/camera-plate.php');
+        const res = await fetch('../api/driver/camera-plate.php?t=' + Date.now(), { cache: 'no-store' });
         const json = await res.json();
 
         const section = document.getElementById('camDetectedSection');
         const carousel = document.getElementById('camCarsCarousel');
+        const emptyState = document.getElementById('camEmptyState');
         const countBadge = document.getElementById('camCarsCountBadge');
+        const liveMeta = document.getElementById('camLiveMeta');
+        const pulseDot = document.getElementById('camLivePulseDot');
+        const hintEl = document.getElementById('camSectionHint');
         if (!section || !carousel) return;
 
-        if (json.ok && json.found && json.cars && json.cars.length > 0) {
+        section.style.display = 'flex';
+
+        if (liveMeta) {
+            const camOnline = Boolean(json.camera_online);
+            const camStatus = String(json.camera_status || 'UNKNOWN').toUpperCase();
+            const syncAge = formatSyncAge(json.sync_age_seconds);
+            const camAge = formatSyncAge(json.camera_last_seen_seconds);
+            const parts = [];
+            if (camOnline) {
+                parts.push('Entrance Camera Online');
+            } else if (camStatus === 'OK' || camStatus === 'WARNING') {
+                parts.push('Entrance Camera Connected' + (camAge ? ` (${camAge})` : ''));
+            } else {
+                parts.push('Gate 1 Camera Feed Active');
+            }
+            if (syncAge) {
+                parts.push(`Cloud Sync ${syncAge}`);
+            }
+            if (json.server_time) {
+                parts.push(`Updated ${json.server_time}`);
+            }
+            liveMeta.textContent = parts.join(' • ');
+            liveMeta.classList.toggle('is-online', camOnline || Boolean(json.found));
+            if (pulseDot) {
+                pulseDot.classList.toggle('warn', !camOnline && !json.found);
+            }
+        }
+
+        if (json.ok && json.found && Array.isArray(json.cars) && json.cars.length > 0) {
             detectedCameraCars = json.cars;
             if (countBadge) {
-                countBadge.textContent = `${json.cars.length} Cars`;
+                countBadge.textContent = `${json.cars.length} ${json.cars.length === 1 ? 'Car' : 'Cars'}`;
             }
+            if (emptyState) emptyState.style.display = 'none';
+            if (hintEl) hintEl.style.display = 'block';
+            carousel.style.display = '';
 
-            renderDetectedCars(json.cars);
+            const signature = json.cars
+                .map(c => `${c.plate_number}|${c.detected_at}|${c.time_ago}|${c.status_badge}`)
+                .join(';');
 
-            section.style.display = 'flex';
-            if (window.gsap) {
-                gsap.fromTo(section, 
-                    { opacity: 0, y: -15, scale: 0.98 },
-                    { opacity: 1, y: 0, scale: 1, duration: 0.35, ease: 'back.out(1.2)' }
-                );
+            if (signature !== lastCameraSignature || manualTrigger) {
+                const wasEmpty = lastCameraSignature === '';
+                lastCameraSignature = signature;
+                renderDetectedCars(json.cars);
+                if (wasEmpty && window.gsap) {
+                    gsap.fromTo(carousel,
+                        { opacity: 0.4, y: -6 },
+                        { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' }
+                    );
+                }
             }
 
             if (manualTrigger) {
-                showDriverToast(`✓ Found ${json.cars.length} recent vehicles at Gate 1. Tap yours to select.`, 'info');
+                showDriverToast(`✓ Found ${json.cars.length} recent vehicle${json.cars.length === 1 ? '' : 's'} read at Gate 1. Tap yours to select.`, 'info');
             }
         } else {
-            section.style.display = 'none';
+            detectedCameraCars = [];
+            lastCameraSignature = '';
+            carousel.innerHTML = '';
+            carousel.style.display = 'none';
+            if (emptyState) emptyState.style.display = 'block';
+            if (hintEl) hintEl.style.display = 'none';
+            if (countBadge) {
+                countBadge.textContent = '0 Cars';
+            }
             if (manualTrigger) {
-                showDriverToast('No vehicles detected by the entrance camera right now. Please type your plate below.', 'info');
+                showDriverToast('No vehicles detected by the entrance camera in the last 10 minutes. Type your plate below.', 'info');
             }
         }
     } catch (err) {
         console.warn('Camera cars fetch error:', err);
+        const liveMeta = document.getElementById('camLiveMeta');
+        if (liveMeta) {
+            liveMeta.textContent = 'Reconnecting to Gate 1 camera feed…';
+        }
+    } finally {
+        cameraFetchInFlight = false;
     }
 }
 
 /**
- * Render all detected vehicles in the horizontal carousel
+ * Render all detected vehicles in the arrivals grid
  */
 function renderDetectedCars(cars) {
     const carousel = document.getElementById('camCarsCarousel');
@@ -243,41 +341,39 @@ function renderDetectedCars(cars) {
                            (currentPlateInput && car.plate_number.replace(/\s+/g, '') === currentPlateInput);
 
         const card = document.createElement('div');
-        card.className = 'cam-car-card' + (isSelected ? ' selected' : '');
+        card.className = 'cam-car-card' + (isSelected ? ' selected' : '') + (car.already_inside ? ' is-inside' : '');
         card.setAttribute('data-plate', car.plate_number);
         card.onclick = () => selectCameraCar(car.plate_number);
 
-        const placeholderHtml = `<div class="cam-car-placeholder-thumb"><img src="../assets/img/vehicle-placeholder.svg" alt="Vehicle symbol" class="cam-car-symbol"><span>Photo unavailable</span></div>`;
-        const thumbHtml = car.snapshot_url 
-            ? `<img src="../${car.snapshot_url}" alt="${car.formatted_plate}" class="cam-car-thumb" loading="lazy">`
-            : placeholderHtml;
-
-        const statusClass = car.has_pending_info ? 'prefilled' : 'needs';
-        const statusText  = car.has_pending_info ? '✓ Pre-Filled' : 'Awaiting Data';
+        const badgeType = car.already_inside
+            ? 'inside'
+            : (car.has_pending_info ? 'prefilled' : 'needs');
+        const statusText = car.status_label || (car.already_inside ? 'Parked in Basement' : (car.has_pending_info ? 'Sent to Guard' : 'Awaiting Details'));
+        const typeLabel = car.vehicle_type === 'tuktuk'
+            ? 'TukTuk'
+            : (car.vehicle_type === 'government' ? 'Gov' : 'Car');
+        const detectedTime = car.detected_at ? `${escapeDriverHtml(car.detected_at)} • ${escapeDriverHtml(car.time_ago)}` : escapeDriverHtml(car.time_ago);
 
         card.innerHTML = `
             <div class="cam-car-card-top">
-                <span class="cam-car-time">${car.time_ago}</span>
-                <span class="cam-car-status-pill ${statusClass}">${statusText}</span>
+                <span class="cam-car-time">${detectedTime}</span>
+                <span class="cam-car-status-pill ${badgeType}">${escapeDriverHtml(statusText)}</span>
             </div>
-            ${thumbHtml}
             <div class="cam-car-plate-wrap">
                 <div class="cam-car-plate">
                     <span class="plate-flag">KE</span>
-                    <span>${car.formatted_plate}</span>
+                    <span>${escapeDriverHtml(car.formatted_plate)}</span>
                 </div>
             </div>
-            <button type="button" class="btn-select-car" onclick="event.stopPropagation(); selectCameraCar('${car.plate_number}')">
-                ${isSelected ? '✓ Selected' : 'Select Car'}
+            <div class="cam-car-meta-row">
+                <span class="cam-car-type-badge">${typeLabel}</span>
+                <span class="cam-car-source-label">Gate 1 ANPR</span>
+            </div>
+            <button type="button" class="btn-select-car" onclick="event.stopPropagation(); selectCameraCar('${escapeDriverHtml(car.plate_number)}')">
+                ${isSelected ? '✓ Selected' : (car.already_inside ? 'Use Plate' : 'Select Car')}
             </button>
         `;
 
-        const snapshot = card.querySelector('.cam-car-thumb');
-        if (snapshot) snapshot.addEventListener('error', () => {
-            const fallback = document.createElement('div');
-            fallback.innerHTML = placeholderHtml;
-            snapshot.replaceWith(fallback.firstElementChild);
-        }, { once: true });
         carousel.appendChild(card);
     });
 }
@@ -293,6 +389,9 @@ function selectCameraCar(plateNumber) {
 
     // Fill plate input
     const plateInput = document.getElementById('inputPlate');
+    const nameInput  = document.getElementById('inputName');
+    const phoneInput = document.getElementById('inputPhone');
+
     if (plateInput) {
         plateInput.value = car.formatted_plate || car.plate_number;
         const plateErr = document.getElementById('plateError');
@@ -314,14 +413,18 @@ function selectCameraCar(plateNumber) {
         if (btn) btn.textContent = isThis ? '✓ Selected' : 'Select Car';
     });
 
-    showDriverToast(`✓ Selected ${car.formatted_plate}. Complete your details below.`, 'info');
+    if (car.already_inside) {
+        showDriverToast(`Note: ${car.formatted_plate} is already checked in inside the basement.`, 'warn');
+    } else {
+        showDriverToast(`✓ Selected ${car.formatted_plate}. Complete your details below.`, 'info');
+    }
 
-    // Smoothly focus on next field
+    // Smoothly focus on next empty field
     setTimeout(() => {
-        if (nameInput && !nameInput.value) {
+        if (nameInput && !nameInput.value.trim()) {
             nameInput.focus();
             nameInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        } else if (phoneInput && !phoneInput.value) {
+        } else if (phoneInput && !phoneInput.value.trim()) {
             phoneInput.focus();
             phoneInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
         } else {

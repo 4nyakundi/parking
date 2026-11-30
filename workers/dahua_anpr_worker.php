@@ -64,6 +64,21 @@ echo "====================================================================\n\n";
 
 $debounceCache = []; // [plate_camera => timestamp]
 $lastHeartbeat = 0;
+$lastCloudSyncDispatch = 0;
+
+function dispatch_background_cloud_sync(): void {
+    $workerPath = __DIR__ . '/sync_worker.php';
+    if (!is_file($workerPath)) {
+        return;
+    }
+    $phpBin = PHP_BINARY ?: 'C:\\xampp\\php\\php.exe';
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $cmd = 'start /B "" "' . $phpBin . '" "' . $workerPath . '" > NUL 2>&1';
+        @pclose(@popen($cmd, 'r'));
+    } else {
+        @exec(escapeshellarg($phpBin) . ' ' . escapeshellarg($workerPath) . ' >/dev/null 2>&1 &');
+    }
+}
 
 function log_msg(string $msg): void {
     $time = date('Y-m-d H:i:s');
@@ -325,6 +340,12 @@ while (true) {
     if (($now - $lastHeartbeat) >= 30) {
         send_system_heartbeat($healthUrl, $apiKey, $cameras);
         $lastHeartbeat = $now;
+    }
+
+    // Trigger non-blocking 2-minute cloud sync cycle alongside the ANPR worker
+    if (!empty($config['cloud_sync']['enabled']) && ($now - $lastCloudSyncDispatch) >= 120) {
+        dispatch_background_cloud_sync();
+        $lastCloudSyncDispatch = $now;
     }
 
     // Step multi-curl
