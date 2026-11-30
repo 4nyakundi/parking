@@ -16,21 +16,22 @@ $notice = $_GET['notice'] ?? '';
     <title>Cloud Executive Access - Mombasa Mall</title>
     <style>
         :root {
-            --bg-base: #f4f6fb;
+            --bg-base: #0b192c;
+            --bg-accent: #102542;
             --panel: #ffffff;
-            --panel-border: #cbd5e1;
-            --border-highlight: #6d28d9;
-            --text-main: #0f172a;
-            --text-muted: #64748b;
-            --accent: #6d28d9;
-            --accent-hover: #5b21b6;
-            --input-bg: #ffffff;
+            --panel-border: #d5dfe9;
+            --border-highlight: #116fc7;
+            --text-main: #0b1f3a;
+            --text-muted: #526b88;
+            --accent: #116fc7;
+            --accent-hover: #0d5aa3;
+            --input-bg: #f8fafc;
             --input-border: #cbd5e1;
-            --shadow: 0 8px 30px rgba(109,40,217,0.10), 0 1px 3px rgba(0,0,0,0.05);
+            --shadow: 0 24px 60px rgba(4, 12, 24, 0.45), 0 2px 8px rgba(4, 12, 24, 0.25);
         }
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
         body {
-            background: var(--bg-base);
+            background: radial-gradient(circle at top right, #16355e 0%, #0b192c 52%, #07111f 100%);
             color: var(--text-main);
             min-height: 100vh;
             display: flex;
@@ -40,12 +41,12 @@ $notice = $_GET['notice'] ?? '';
         }
         .login-card {
             background: var(--panel);
-            border: 1px solid var(--panel-border);
+            border: 1px solid rgba(213, 223, 233, 0.9);
             border-top: 4px solid var(--border-highlight);
             border-radius: 12px;
-            padding: 36px 32px;
+            padding: 34px 32px;
             width: 100%;
-            max-width: 440px;
+            max-width: 448px;
             box-shadow: var(--shadow);
         }
         .header-meta {
@@ -164,8 +165,9 @@ $notice = $_GET['notice'] ?? '';
             transition: border-color 0.15s, box-shadow 0.15s;
         }
         .input-control:focus {
+            background: #ffffff;
             border-color: var(--accent);
-            box-shadow: 0 0 0 3px rgba(109,40,217,0.15);
+            box-shadow: 0 0 0 3px rgba(17, 111, 199, 0.16);
         }
         .input-control::placeholder {
             color: #94a3b8;
@@ -186,11 +188,11 @@ $notice = $_GET['notice'] ?? '';
             cursor: pointer;
             margin-top: 6px;
             transition: background 0.15s, transform 0.1s, box-shadow 0.15s;
-            box-shadow: 0 2px 8px rgba(109,40,217,0.25);
+            box-shadow: 0 2px 10px rgba(17, 111, 199, 0.28);
         }
         .btn-submit:hover {
             background: var(--accent-hover);
-            box-shadow: 0 4px 12px rgba(109,40,217,0.35);
+            box-shadow: 0 4px 14px rgba(17, 111, 199, 0.38);
         }
         .btn-submit:active {
             transform: scale(0.99);
@@ -287,13 +289,13 @@ $notice = $_GET['notice'] ?? '';
             width: 48px;
             height: 48px;
             border-radius: 50%;
-            background: #f5f3ff;
+            background: #eff6ff;
             color: var(--accent);
             display: inline-flex;
             align-items: center;
             justify-content: center;
             margin-bottom: 10px;
-            border: 1px solid #ddd6fe;
+            border: 1px solid #bfdbfe;
         }
         .otp-title {
             font-size: 15px;
