@@ -74,6 +74,8 @@ try {
     $batchesRun = 0;
     $vehiclesFinishedPass = false;
 
+    $consecutiveFailures = 0;
+
     do {
         $batchesRun++;
         $beforeStats = $drainMode ? CloudSyncService::getBacklogStats() : null;
@@ -81,10 +83,18 @@ try {
 
         $result = CloudSyncService::syncPendingBatch($segmentSize, $sessionsOnly);
         if (!$result['ok']) {
+            $consecutiveFailures++;
+            if ($drainMode && $consecutiveFailures <= 3) {
+                echo "[Batch {$batchesRun}] Transient error, retrying in " . ($consecutiveFailures * 3) . "s ({$consecutiveFailures}/3)...\n";
+                sleep($consecutiveFailures * 3);
+                $batchesRun--;
+                continue;
+            }
             updateCloudHealth('ERROR', (string)($result['error'] ?? 'Cloud synchronization failed.'));
             fwrite(STDERR, 'Cloud mirror returned error: ' . ($result['error'] ?? 'Sync failed.') . "\n");
             exit(1);
         }
+        $consecutiveFailures = 0;
 
         $sCnt = (int)($result['session_count'] ?? 0);
         $vCnt = (int)($result['vehicle_count'] ?? 0);
@@ -116,7 +126,7 @@ try {
             if ($sCnt === 0 && $vCnt === 0 && $mCnt === 0) {
                 break;
             }
-            usleep(150000); // Gentle 150ms pacing for shared cPanel hosting
+            usleep(400000); // Gentle 400ms pacing for shared cPanel hosting
         }
     } while ($drainMode && $batchesRun < $maxBatches);
 

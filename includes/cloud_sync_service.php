@@ -719,9 +719,11 @@ class CloudSyncService
                 $signature = hash_hmac('sha256', $jsonPayload, $hmacSecret);
 
                 $timeoutSec = $timeoutOverride !== null
-                    ? max(2, min(30, $timeoutOverride))
-                    : (int)($cloudCfg['timeout_seconds'] ?? 15);
-                $connectTimeoutSec = min(5, $timeoutSec);
+                    ? max(2, min(45, $timeoutOverride))
+                    : max(15, (int)($cloudCfg['timeout_seconds'] ?? 25));
+                $connectTimeoutSec = $timeoutOverride !== null
+                    ? min(3, $timeoutSec)
+                    : min(12, $timeoutSec);
 
                 $ch = curl_init($endpoint);
                 curl_setopt_array($ch, [
