@@ -549,6 +549,7 @@
         <p style="text-align:center; color:var(--text-muted); font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:0.08em;">
             <span id="pinSessionNotice">Enter your 4–6 digit PIN, then press Enter.</span>
         </p>
+        <div id="pinLoginError" role="alert" aria-live="assertive" hidden style="margin-top:10px; padding:10px 12px; border-radius:6px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:12.5px; font-weight:700; text-align:center; line-height:1.4;"></div>
         <div class="pin-display">
             <div class="pin-dot"></div>
             <div class="pin-dot"></div>

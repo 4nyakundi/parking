@@ -55,8 +55,14 @@ try {
     echo json_encode(['ok' => false, 'error' => $e->getMessage(), 'retry_after' => $e->retryAfter]);
 } catch (Throwable $e) {
     $known = $e instanceof LogicException;
+    if (!$known && $reservations) {
+        try { security_rate_success($reservations); } catch (Throwable) {}
+    }
     http_response_code($known ? 401 : 503);
     security_auth_event($context, null, 'LOGIN_FAILED');
-    error_log('LOGIN: ' . get_class($e));
-    echo json_encode(['ok' => false, 'error' => $known ? $e->getMessage() : 'Sign-in is unavailable. Check the security email configuration or contact your administrator.']);
+    error_log('LOGIN: ' . get_class($e) . ': ' . $e->getMessage());
+    $fallbackError = $isPin
+        ? 'Guard PIN sign-in is temporarily unavailable. Please retry or contact your administrator.'
+        : 'Sign-in is unavailable. Check the security email configuration or contact your administrator.';
+    echo json_encode(['ok' => false, 'error' => $known ? $e->getMessage() : $fallbackError]);
 }

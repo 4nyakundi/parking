@@ -21,6 +21,23 @@ try {
     file_put_contents($first[0], json_encode(['old' => $old]));
     security_rate_reserve('same-client', 2, 900, $directory);
     security_check(count(json_decode(file_get_contents($first[0]), true)) === 1, 'Expired attempts no longer lock out users');
+    file_put_contents($first[0], "\0\0");
+    $recoveredRate = security_rate_reserve('same-client', 2, 900, $directory);
+    security_check(count(json_decode(file_get_contents($first[0]), true)) === 1, 'Zeroed rate-limit files recover cleanly instead of failing sign-in');
+    file_put_contents($first[0], '{corrupt');
+    security_rate_success([$recoveredRate]);
+    security_check(json_decode(file_get_contents($first[0]), true) === [], 'Corrupted rate-limit files recover cleanly on release');
+    if (!function_exists('get_config')) {
+        function get_config(): array { return ['security' => ['login_rate_directory' => $GLOBALS['test_security_directory']]]; }
+    }
+    $GLOBALS['test_security_directory'] = $directory;
+    require_once __DIR__ . '/../includes/account_security.php';
+    $profilePath = $directory . '/' . hash('sha256', 'profile:local:3') . '.state';
+    security_check(security_profile('local', 3) === [] && !is_file($profilePath), 'Reading a missing guard profile does not create or rewrite state files');
+    file_put_contents($profilePath, "\0\0");
+    security_check(security_profile('local', 3) === [], 'Zeroed guard profile state recovers cleanly instead of throwing JsonException');
+    $repaired = security_state('profile:local:3', function (&$state) { return $state; });
+    security_check($repaired === [] && file_get_contents($profilePath) === '[]', 'Corrupted security state is repaired on disk');
     $_SERVER['REMOTE_ADDR'] = '203.0.113.5'; $_SERVER['HTTP_X_FORWARDED_FOR'] = '127.0.0.1';
     security_check(security_peer_ip() === '203.0.113.5', 'Forwarded headers cannot change throttle identity');
     security_check(!security_machine_key_valid(['alpr' => ['api_key' => '']], ''), 'An empty machine secret fails closed');
@@ -45,6 +62,6 @@ try {
     try { firebase_staff_token(['id' => 7, 'role' => 'visitor'], [], 'test'); throw new LogicException('Visitor received staff token'); }
     catch (InvalidArgumentException $e) { security_check(true, 'Visitors cannot receive staff cloud credentials'); }
 } finally {
-    foreach (glob($directory . '/*.json') ?: [] as $path) unlink($path);
+    foreach (glob($directory . '/*') ?: [] as $path) unlink($path);
     if (is_dir($directory)) rmdir($directory);
 }

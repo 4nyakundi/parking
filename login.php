@@ -488,9 +488,13 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
         });
         document.addEventListener('keydown', e => {
             if (activeTab !== 'guard') return;
-            if (/^[0-9]$/.test(e.key) && guardPin.length < 6) { guardPin += e.key; updatePinDots(); }
-            else if (e.key === 'Backspace') { guardPin = guardPin.slice(0, -1); updatePinDots(); }
-            else if (e.key === 'Enter') { submitGuardPin(); }
+            if (/^[0-9]$/.test(e.key)) {
+                e.preventDefault();
+                clearMessage();
+                if (guardPin.length < 6) { guardPin += e.key; updatePinDots(); }
+            }
+            else if (e.key === 'Backspace') { e.preventDefault(); clearMessage(); guardPin = guardPin.slice(0, -1); updatePinDots(); }
+            else if (e.key === 'Enter') { e.preventDefault(); submitGuardPin(); }
         });
     })();
     </script>

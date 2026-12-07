@@ -7,6 +7,32 @@ function security_directory(): string
     return get_config()['security']['login_rate_directory'] ?? __DIR__ . '/../storage/security';
 }
 
+function security_decode_json_array(string $raw, string $label, bool &$recovered = false): array
+{
+    $recovered = false;
+    if ($raw === '') {
+        return [];
+    }
+    if (trim($raw, "\0 \t\r\n") === '') {
+        $recovered = true;
+        error_log('SECURITY STATE RECOVERED: zeroed or blank state for ' . $label);
+        return [];
+    }
+    try {
+        $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($decoded)) {
+            $recovered = true;
+            error_log('SECURITY STATE RECOVERED: non-array state for ' . $label);
+            return [];
+        }
+        return $decoded;
+    } catch (JsonException) {
+        $recovered = true;
+        error_log('SECURITY STATE RECOVERED: corrupted JSON state for ' . $label);
+        return [];
+    }
+}
+
 /** One lock guards each profile/challenge through a complete read/modify/write. */
 function security_state(string $key, callable $mutate): mixed
 {
@@ -17,18 +43,44 @@ function security_state(string $key, callable $mutate): mixed
     try {
         if (!flock($handle, LOCK_EX)) throw new RuntimeException('Security storage is unavailable.');
         $raw = stream_get_contents($handle);
-        $state = $raw === '' ? [] : json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        $raw = $raw === false ? '' : $raw;
+        $recovered = false;
+        $state = security_decode_json_array($raw, $key, $recovered);
         $result = $mutate($state);
         $encoded = json_encode($state, JSON_THROW_ON_ERROR);
-        rewind($handle);
-        if (!ftruncate($handle, 0) || fwrite($handle, $encoded) !== strlen($encoded) || !fflush($handle)) throw new RuntimeException('Security state could not be saved.');
+        if ($recovered || ($encoded !== $raw && !($raw === '' && $state === []))) {
+            rewind($handle);
+            if (!ftruncate($handle, 0) || fwrite($handle, $encoded) !== strlen($encoded) || !fflush($handle)) {
+                throw new RuntimeException('Security state could not be saved.');
+            }
+            if (function_exists('fsync')) {
+                @fsync($handle);
+            }
+        }
         return $result;
     } finally { flock($handle, LOCK_UN); fclose($handle); }
 }
 
 function security_profile(string $context, int $id): array
 {
-    return security_state("profile:{$context}:{$id}", function (&$state) { return $state; });
+    $path = security_directory() . '/' . hash('sha256', "profile:{$context}:{$id}") . '.state';
+    if (!is_file($path)) {
+        return [];
+    }
+    $handle = @fopen($path, 'rb');
+    if (!$handle) {
+        return [];
+    }
+    try {
+        if (!flock($handle, LOCK_SH)) {
+            throw new RuntimeException('Security storage is unavailable.');
+        }
+        $raw = stream_get_contents($handle);
+        return security_decode_json_array($raw === false ? '' : $raw, "profile:{$context}:{$id}");
+    } finally {
+        flock($handle, LOCK_UN);
+        fclose($handle);
+    }
 }
 
 /** Changing a stored credential hash immediately invalidates every older session. */

@@ -30,7 +30,22 @@ function security_rate_reserve(string $scope, int $limit, int $window = 900, ?st
     try {
         if (!flock($handle, LOCK_EX)) throw new RuntimeException('Cannot lock sign-in protection storage.');
         $raw = stream_get_contents($handle);
-        $attempts = $raw === '' ? [] : json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        $raw = $raw === false ? '' : $raw;
+        $attempts = [];
+        if ($raw !== '' && trim($raw, "\0 \t\r\n") !== '') {
+            try {
+                $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (is_array($decoded)) {
+                    $attempts = $decoded;
+                } else {
+                    error_log('RATE LIMIT RECOVERED: non-array JSON in ' . basename($path));
+                }
+            } catch (JsonException) {
+                error_log('RATE LIMIT RECOVERED: corrupted JSON in ' . basename($path));
+            }
+        } elseif ($raw !== '') {
+            error_log('RATE LIMIT RECOVERED: zeroed state in ' . basename($path));
+        }
         $now = time();
         $attempts = array_filter($attempts, fn($at) => is_int($at) && $at > $now - $window);
         if (count($attempts) >= $limit) throw new ParkingRateLimit(max(1, min($attempts) + $window - $now));
@@ -40,6 +55,9 @@ function security_rate_reserve(string $scope, int $limit, int $window = 900, ?st
         rewind($handle);
         if (!ftruncate($handle, 0) || fwrite($handle, $encoded) !== strlen($encoded) || !fflush($handle)) {
             throw new RuntimeException('Cannot save sign-in protection state.');
+        }
+        if (function_exists('fsync')) {
+            @fsync($handle);
         }
         return [$path, $ticket];
     } finally {
@@ -56,12 +74,27 @@ function security_rate_success(array $reservations): void
         if (!$handle) continue;
         try {
             if (!flock($handle, LOCK_EX)) continue;
-            $attempts = json_decode(stream_get_contents($handle), true, 512, JSON_THROW_ON_ERROR);
+            $raw = stream_get_contents($handle);
+            $raw = $raw === false ? '' : $raw;
+            $attempts = [];
+            if ($raw !== '' && trim($raw, "\0 \t\r\n") !== '') {
+                try {
+                    $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                    if (is_array($decoded)) {
+                        $attempts = $decoded;
+                    }
+                } catch (JsonException) {
+                    error_log('RATE LIMIT RECOVERED: corrupted JSON during release in ' . basename($path));
+                }
+            }
             unset($attempts[$ticket]);
             rewind($handle);
             ftruncate($handle, 0);
             fwrite($handle, json_encode($attempts, JSON_THROW_ON_ERROR));
             fflush($handle);
+            if (function_exists('fsync')) {
+                @fsync($handle);
+            }
         } finally {
             flock($handle, LOCK_UN);
             fclose($handle);

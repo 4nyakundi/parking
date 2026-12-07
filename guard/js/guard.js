@@ -277,20 +277,34 @@ async function checkAuthSession() {
     }
 }
 
+function setPinError(message) {
+    const el = document.getElementById('pinLoginError');
+    if (!el) return;
+    if (message) {
+        el.textContent = message;
+        el.hidden = false;
+    } else {
+        el.textContent = '';
+        el.hidden = true;
+    }
+}
+
 function showPinModal() {
     STATE.enteredPin = '';
     updatePinDots();
+    setPinError('');
     const modal = document.getElementById('pinLoginModal');
     if (modal) modal.classList.add('open');
 }
 
 function hidePinModal() {
+    setPinError('');
     const modal = document.getElementById('pinLoginModal');
     if (modal) modal.classList.remove('open');
 }
 
 function initPinKeypad() {
-    document.querySelectorAll('.key-btn').forEach(btn => {
+    document.querySelectorAll('#pinLoginModal .key-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             initAudio(); // Satisfy browser autoplay policy
             const val = btn.getAttribute('data-val');
@@ -298,9 +312,11 @@ function initPinKeypad() {
             if (val === 'clear') {
                 STATE.enteredPin = '';
                 updatePinDots();
+                setPinError('');
             } else if (val === 'enter') {
                 submitPinLogin();
             } else if (val) {
+                setPinError('');
                 if (STATE.enteredPin.length < 6) {
                     STATE.enteredPin += val;
                     updatePinDots();
@@ -315,15 +331,20 @@ function initPinKeypad() {
         const modal = document.getElementById('pinLoginModal');
         if (modal && modal.classList.contains('open')) {
             if (e.key >= '0' && e.key <= '9') {
+                e.preventDefault();
+                setPinError('');
                 if (STATE.enteredPin.length < 6) {
                     STATE.enteredPin += e.key;
                     updatePinDots();
 
                 }
             } else if (e.key === 'Backspace') {
+                e.preventDefault();
+                setPinError('');
                 STATE.enteredPin = STATE.enteredPin.slice(0, -1);
                 updatePinDots();
             } else if (e.key === 'Enter') {
+                e.preventDefault();
                 submitPinLogin();
             }
         }
@@ -342,8 +363,14 @@ function updatePinDots() {
 }
 
 async function submitPinLogin() {
-    if (STATE.enteredPin.length < 4 || STATE.loginBusy) return;
+    if (STATE.loginBusy) return;
+    if (STATE.enteredPin.length < 4) {
+        playAlertChime();
+        setPinError('Enter at least 4 digits for your guard PIN.');
+        return;
+    }
     STATE.loginBusy = true;
+    setPinError('');
 
     try {
         const res = await fetch('../api/auth/login.php', {
@@ -353,23 +380,29 @@ async function submitPinLogin() {
         });
         const json = await res.json();
 
-        if (json.ok && json.data) {
+        if (res.ok && json.ok && json.data) {
             if (json.csrf_token) {
                 STATE.csrfToken = json.csrf_token;
             }
+            const notice = document.getElementById('pinSessionNotice');
+            if (notice) notice.textContent = 'Enter your 4–6 digit PIN, then press Enter.';
             setAuthenticatedUser(json.data);
             hidePinModal();
             playDingSound();
             startPolling();
 
         } else {
+            const errMsg = json.error || 'Incorrect PIN. Try again.';
             playAlertChime();
-            showToast(json.error || 'Incorrect PIN. Try again.');
+            setPinError(errMsg);
+            showToast(errMsg);
             STATE.enteredPin = '';
             updatePinDots();
         }
     } catch (e) {
-        showToast('Login connection failed. Check the local server.');
+        const errMsg = 'Login connection failed. Check the local server.';
+        setPinError(errMsg);
+        showToast(errMsg);
     } finally { STATE.loginBusy = false; }
 }
 
@@ -3397,7 +3430,7 @@ function executeLogout() {
     if (lbl) lbl.textContent = 'Signing Out…';
     showToast('Signing out of the station…');
     setTimeout(() => {
-        window.location.href = '../api/auth/logout.php';
+        window.location.href = '../api/auth/logout.php?redirect=../../guard/';
     }, 450);
 }
 
