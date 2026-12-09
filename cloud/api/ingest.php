@@ -320,17 +320,57 @@ try {
         }
     }
 
+    // Regulate cPanel domain storage: no car snapshot stays on the domain for more than 24 hours (86400s).
+    // Strictly skipped on localhost/LAN so the Mother PC's permanent local snapshot archive is never touched.
+    $prunedDomainSnapshots = 0;
+    $reqHost = strtolower((string)preg_replace('/:\d+$/', '', (string)($_SERVER['HTTP_HOST'] ?? '')));
+    $isLocalEdgeHost = $reqHost === ''
+        || in_array($reqHost, ['localhost', '127.0.0.1', '::1'], true)
+        || preg_match('/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/', $reqHost) === 1;
+    $snapshotsRoot = realpath(__DIR__ . '/../../storage/snapshots');
+    if (!$isLocalEdgeHost && $snapshotsRoot !== false && is_dir($snapshotsRoot)) {
+        $pruneStampFile = $snapshotsRoot . DIRECTORY_SEPARATOR . '.last_prune_24h';
+        $lastPrune = is_file($pruneStampFile) ? (int)@filemtime($pruneStampFile) : 0;
+        if (time() - $lastPrune >= 600) {
+            @touch($pruneStampFile);
+            $cutoff24h = time() - 86400;
+            $keepDir = realpath($snapshotsRoot . DIRECTORY_SEPARATOR . 'live_entrance');
+            $it = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($snapshotsRoot, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($it as $entry) {
+                $path = $entry->getPathname();
+                if ($entry->isFile()) {
+                    $ext = strtolower($entry->getExtension());
+                    if (in_array($ext, ['jpg', 'jpeg', 'png', 'webp'], true) && @filemtime($path) < $cutoff24h) {
+                        if (@unlink($path)) {
+                            $prunedDomainSnapshots++;
+                        }
+                    }
+                } elseif ($entry->isDir()) {
+                    $realDir = realpath($path);
+                    if ($realDir !== false && $realDir !== $snapshotsRoot && $realDir !== $keepDir) {
+                        @rmdir($path); // Only removes if completely empty
+                    }
+                }
+            }
+        }
+    }
+
     // Mirror recent camera plates & compact live entrance thumbnails for public QR driver auto-selection
     if ($hasAlprTable && $alprDetections) {
         $liveSnapDir = __DIR__ . '/../../storage/snapshots/live_entrance';
         if (!is_dir($liveSnapDir)) {
             @mkdir($liveSnapDir, 0755, true);
         }
-        // Self-clean thumbnails older than 2 hours so live hosting disk footprint stays < 2 MB
-        $cutoffTs = time() - 7200;
+        // Strict 24-hour maximum retention on live entrance thumbnails
+        $cutoffTs = time() - 86400;
         foreach (glob($liveSnapDir . '/*.jpg') ?: [] as $oldThumb) {
             if (@filemtime($oldThumb) < $cutoffTs) {
-                @unlink($oldThumb);
+                if (@unlink($oldThumb)) {
+                    $prunedDomainSnapshots++;
+                }
             }
         }
 
@@ -512,6 +552,7 @@ try {
         'synced_ids'              => $syncedIds,
         'synced_vehicle_ids'      => $syncedVehicleIds,
         'synced_media_count'      => $syncedMediaCount,
+        'pruned_domain_snapshots' => $prunedDomainSnapshots,
         'pending_driver_requests' => $pendingDriverRequests,
         'cloud_time'              => date('Y-m-d H:i:s'),
     ]);
