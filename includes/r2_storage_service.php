@@ -186,7 +186,6 @@ class R2StorageService
             $resized = imagecreatetruecolor($newWidth, $newHeight);
             if ($resized !== false) {
                 imagecopyresampled($resized, $img, 0, 0, 0, 0, $newWidth, $newHeight, $width, $height);
-                imagedestroy($img);
                 $target = $resized;
             }
         }
@@ -194,7 +193,7 @@ class R2StorageService
         ob_start();
         imagejpeg($target, null, max(45, min(95, $quality)));
         $compressed = ob_get_clean();
-        imagedestroy($target);
+        unset($target, $img);
 
         if (is_string($compressed) && $compressed !== '' && strlen($compressed) < strlen($raw)) {
             return [

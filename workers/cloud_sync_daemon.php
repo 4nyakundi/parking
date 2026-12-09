@@ -88,24 +88,32 @@ while (true) {
                 }
                 $lastUrgentRunAt = time();
             } else {
-                // 2. React to urgent incoming camera reads / guard approvals within ~2s (rate-limited to max once every 5s)
-                $urgentReason = ($now - $lastUrgentRunAt >= 5) ? CloudSyncService::consumeUrgentSync() : null;
+                // 2. Two-way live relay:
+                //    - Immediately (within ~2s) when an incoming camera read or guard action fires
+                //    - Every 15s lightweight bidirectional pull so driver QR sign-ins submitted on
+                //      mombasamall.co.ke land on the local Guard Tablet within seconds!
+                $urgentReason = ($now - $lastUrgentRunAt >= 4) ? CloudSyncService::consumeUrgentSync() : null;
+                if ($urgentReason === null && ($now - $lastUrgentRunAt >= 15)) {
+                    $urgentReason = 'two_way_pull';
+                }
                 if ($urgentReason !== null) {
                     $delta = CloudSyncService::syncUrgentDelta(25);
                     $lastUrgentRunAt = time();
                     if (!empty($delta['ok'])) {
-                        daemon_log(
-                            sprintf(
-                                'URGENT (%s) OK: +%d sessions, %d entrance reads, pulled %d QR',
-                                $urgentReason,
-                                (int)($delta['session_count'] ?? 0),
-                                (int)($delta['alpr_count'] ?? 0),
-                                (int)($delta['pulled_requests'] ?? 0)
-                            ),
-                            $logFile
-                        );
+                        if ($urgentReason !== 'two_way_pull' || (int)($delta['session_count'] ?? 0) > 0 || (int)($delta['pulled_requests'] ?? 0) > 0) {
+                            daemon_log(
+                                sprintf(
+                                    'LIVE RELAY (%s) OK: +%d sessions, %d entrance reads, pulled %d QR',
+                                    $urgentReason,
+                                    (int)($delta['session_count'] ?? 0),
+                                    (int)($delta['alpr_count'] ?? 0),
+                                    (int)($delta['pulled_requests'] ?? 0)
+                                ),
+                                $logFile
+                            );
+                        }
                     } else {
-                        daemon_log("URGENT ({$urgentReason}) WARN: " . (string)($delta['error'] ?? 'Retry next tick'), $logFile);
+                        daemon_log("LIVE RELAY ({$urgentReason}) WARN: " . (string)($delta['error'] ?? 'Retry next tick'), $logFile);
                     }
                 }
             }

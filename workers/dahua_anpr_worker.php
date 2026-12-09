@@ -73,10 +73,10 @@ function dispatch_background_cloud_sync(): void {
     }
     $phpBin = PHP_BINARY ?: 'C:\\xampp\\php\\php.exe';
     if (DIRECTORY_SEPARATOR === '\\') {
-        $cmd = 'start /B "" "' . $phpBin . '" "' . $workerPath . '" > NUL 2>&1';
+        $cmd = 'start /B "" "' . $phpBin . '" -d extension=gd "' . $workerPath . '" > NUL 2>&1';
         @pclose(@popen($cmd, 'r'));
     } else {
-        @exec(escapeshellarg($phpBin) . ' ' . escapeshellarg($workerPath) . ' >/dev/null 2>&1 &');
+        @exec(escapeshellarg($phpBin) . ' -d extension=gd ' . escapeshellarg($workerPath) . ' >/dev/null 2>&1 &');
     }
 }
 

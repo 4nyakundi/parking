@@ -793,9 +793,13 @@
                 <div class="cam-live-meta" id="camLiveMeta">Connecting to Gate 1 entrance camera feed…</div>
                 <p class="cam-section-hint" id="camSectionHint">Tap your vehicle read by the incoming entrance camera to auto-fill your number plate:</p>
 
-                <!-- Detected vehicles grid -->
-                <div class="cam-cars-carousel" id="camCarsCarousel">
-                    <!-- Populated dynamically by driver.js with detected cars -->
+                <!-- Horizontal side-scrolling carousel of detected vehicles with slide controls -->
+                <div class="cam-carousel-shell" id="camCarouselShell">
+                    <button type="button" class="cam-slide-btn prev" id="btnCamSlidePrev" onclick="slideCameraCarousel(-1)" aria-label="Scroll previous vehicles" title="Previous vehicles">&lsaquo;</button>
+                    <div class="cam-cars-carousel" id="camCarsCarousel">
+                        <!-- Populated dynamically by driver.js with detected cars -->
+                    </div>
+                    <button type="button" class="cam-slide-btn next" id="btnCamSlideNext" onclick="slideCameraCarousel(1)" aria-label="Scroll next vehicles" title="Next vehicles">&rsaquo;</button>
                 </div>
 
                 <!-- Friendly standby card when no car has passed Gate 1 in the last 10 minutes -->

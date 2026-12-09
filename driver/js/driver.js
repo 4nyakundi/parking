@@ -278,12 +278,14 @@ async function fetchCameraDetectedPlate(manualTrigger = false) {
             if (countBadge) {
                 countBadge.textContent = `${json.cars.length} ${json.cars.length === 1 ? 'Car' : 'Cars'}`;
             }
+            const shell = document.getElementById('camCarouselShell');
             if (emptyState) emptyState.style.display = 'none';
             if (hintEl) hintEl.style.display = 'block';
-            carousel.style.display = '';
+            if (shell) shell.style.display = 'flex';
+            carousel.style.display = 'flex';
 
             const signature = json.cars
-                .map(c => `${c.plate_number}|${c.detected_at}|${c.time_ago}|${c.status_badge}`)
+                .map(c => `${c.plate_number}|${c.detected_at}|${c.time_ago}|${c.status_badge}|${c.camera_photo || ''}`)
                 .join(';');
 
             if (signature !== lastCameraSignature || manualTrigger) {
@@ -292,20 +294,21 @@ async function fetchCameraDetectedPlate(manualTrigger = false) {
                 renderDetectedCars(json.cars);
                 if (wasEmpty && window.gsap) {
                     gsap.fromTo(carousel,
-                        { opacity: 0.4, y: -6 },
-                        { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out' }
+                        { opacity: 0.4, x: 12 },
+                        { opacity: 1, x: 0, duration: 0.25, ease: 'power2.out' }
                     );
                 }
             }
 
             if (manualTrigger) {
-                showDriverToast(`✓ Found ${json.cars.length} recent vehicle${json.cars.length === 1 ? '' : 's'} read at Gate 1. Tap yours to select.`, 'info');
+                showDriverToast(`✓ Found ${json.cars.length} recent vehicle${json.cars.length === 1 ? '' : 's'} read at Gate 1. Slide sideways and tap yours.`, 'info');
             }
         } else {
             detectedCameraCars = [];
             lastCameraSignature = '';
             carousel.innerHTML = '';
-            carousel.style.display = 'none';
+            const shell = document.getElementById('camCarouselShell');
+            if (shell) shell.style.display = 'none';
             if (emptyState) emptyState.style.display = 'block';
             if (hintEl) hintEl.style.display = 'none';
             if (countBadge) {
@@ -326,13 +329,32 @@ async function fetchCameraDetectedPlate(manualTrigger = false) {
     }
 }
 
+function slideCameraCarousel(direction) {
+    const carousel = document.getElementById('camCarsCarousel');
+    if (!carousel) return;
+    const step = 200;
+    carousel.scrollBy({ left: direction * step, behavior: 'smooth' });
+    setTimeout(updateCarouselSlideButtons, 280);
+}
+
+function updateCarouselSlideButtons() {
+    const carousel = document.getElementById('camCarsCarousel');
+    const prevBtn = document.getElementById('btnCamSlidePrev');
+    const nextBtn = document.getElementById('btnCamSlideNext');
+    if (!carousel || !prevBtn || !nextBtn) return;
+    const maxScroll = Math.max(0, carousel.scrollWidth - carousel.clientWidth - 2);
+    prevBtn.disabled = carousel.scrollLeft <= 2;
+    nextBtn.disabled = carousel.scrollLeft >= maxScroll;
+}
+
 /**
- * Render all detected vehicles in the arrivals grid
+ * Render all detected vehicles in the horizontal side-scrolling carousel
  */
 function renderDetectedCars(cars) {
     const carousel = document.getElementById('camCarsCarousel');
     if (!carousel) return;
 
+    const prevScrollLeft = carousel.scrollLeft;
     carousel.innerHTML = '';
     const currentPlateInput = (document.getElementById('inputPlate')?.value || '').replace(/\s+/g, '').toUpperCase();
 
@@ -344,6 +366,11 @@ function renderDetectedCars(cars) {
         card.className = 'cam-car-card' + (isSelected ? ' selected' : '') + (car.already_inside ? ' is-inside' : '');
         card.setAttribute('data-plate', car.plate_number);
         card.onclick = () => selectCameraCar(car.plate_number);
+
+        const placeholderHtml = `<div class="cam-car-placeholder-thumb"><img src="../assets/img/vehicle-placeholder.svg" alt="Vehicle symbol" class="cam-car-symbol"><span>Camera image loading</span></div>`;
+        const thumbHtml = car.camera_photo
+            ? `<img src="${escapeDriverHtml(car.camera_photo)}" alt="Gate 1 camera ${escapeDriverHtml(car.formatted_plate)}" class="cam-car-thumb" loading="lazy">`
+            : placeholderHtml;
 
         const badgeType = car.already_inside
             ? 'inside'
@@ -359,6 +386,7 @@ function renderDetectedCars(cars) {
                 <span class="cam-car-time">${detectedTime}</span>
                 <span class="cam-car-status-pill ${badgeType}">${escapeDriverHtml(statusText)}</span>
             </div>
+            ${thumbHtml}
             <div class="cam-car-plate-wrap">
                 <div class="cam-car-plate">
                     <span class="plate-flag">KE</span>
@@ -374,8 +402,24 @@ function renderDetectedCars(cars) {
             </button>
         `;
 
+        const imgEl = card.querySelector('.cam-car-thumb');
+        if (imgEl) {
+            imgEl.addEventListener('error', () => {
+                const wrap = document.createElement('div');
+                wrap.innerHTML = placeholderHtml;
+                imgEl.replaceWith(wrap.firstElementChild);
+            }, { once: true });
+        }
+
         carousel.appendChild(card);
     });
+
+    carousel.scrollLeft = prevScrollLeft;
+    if (!carousel.dataset.scrollBound) {
+        carousel.dataset.scrollBound = '1';
+        carousel.addEventListener('scroll', updateCarouselSlideButtons, { passive: true });
+    }
+    requestAnimationFrame(updateCarouselSlideButtons);
 }
 
 /**

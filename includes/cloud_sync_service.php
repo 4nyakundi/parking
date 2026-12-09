@@ -76,6 +76,7 @@ class CloudSyncService
             $deviceHealth = self::fetchDeviceHealth($db);
             $alprDetections = self::fetchRecentEntrancePlates($db);
             $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
+            self::attachEntranceThumbnails($alprDetections);
 
             $pulledRequests = 0;
             $ok = self::transmitRecords(
@@ -276,6 +277,7 @@ class CloudSyncService
 
             // Upload any new entry/exit/ALPR snapshots to Cloudflare R2 before syncing records
             $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
+            self::attachEntranceThumbnails($alprDetections);
 
             $pulledRequests = 0;
             $ok = self::transmitRecords(
@@ -696,6 +698,53 @@ class CloudSyncService
         } catch (Throwable) {
             return [];
         }
+    }
+
+    /**
+     * Attach compact ~12-18 KB resized JPEG thumbnails for recent entrance camera reads
+     * when R2 CDN URLs are not yet active, so drivers on the live domain see their car photo.
+     *
+     * @param array<int, array<string, mixed>> $alprDetections
+     */
+    private static function attachEntranceThumbnails(array &$alprDetections): void
+    {
+        if (!$alprDetections || !function_exists('imagecreatefromstring') || !function_exists('imagejpeg')) {
+            return;
+        }
+        $seenPlates = [];
+        $attached = 0;
+        foreach ($alprDetections as &$det) {
+            if ($attached >= 12) {
+                break;
+            }
+            $plate = strtoupper(trim((string)($det['plate_clean'] ?? '')));
+            if ($plate === '' || isset($seenPlates[$plate])) {
+                continue;
+            }
+            if (!empty($det['snapshot_url']) && preg_match('#^https?://#i', (string)$det['snapshot_url'])) {
+                $seenPlates[$plate] = true;
+                continue;
+            }
+            $localPath = trim((string)($det['snapshot_path'] ?? ''));
+            if ($localPath === '' || preg_match('#^https?://#i', $localPath)) {
+                continue;
+            }
+            $localFile = R2StorageService::resolveLocalSnapshotFile($localPath);
+            if ($localFile === null || !is_file($localFile)) {
+                continue;
+            }
+            try {
+                $prepared = R2StorageService::prepareImagePayload($localFile, true, 360, 68);
+                if (strlen($prepared['bytes']) > 0 && strlen($prepared['bytes']) <= 65000) {
+                    $det['thumb_b64'] = base64_encode($prepared['bytes']);
+                    $seenPlates[$plate] = true;
+                    $attached++;
+                }
+            } catch (Throwable) {
+                // Skip unreadable image gracefully
+            }
+        }
+        unset($det);
     }
 
     private static function ingestPulledDriverRequests(PDO $db, array $requests): int

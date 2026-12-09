@@ -1,21 +1,33 @@
 <?php
-/** Public vehicle selection: recent incoming camera plates only, never visitor details or photographs. */
+/** Public vehicle selection: recent incoming camera plates & live gate thumbnails only, never visitor PII. */
 declare(strict_types=1);
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/plate_helper.php';
+require_once __DIR__ . '/../../includes/r2_storage_service.php';
 
 try {
     $db = get_db();
-    $rows = $db->query("SELECT plate_clean, MAX(created_at) detected_at, MAX(confidence) confidence,
-        TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) age_seconds
-        FROM alpr_detections WHERE camera='entrance' AND created_at > DATE_SUB(NOW(), INTERVAL 10 MINUTE)
-        GROUP BY plate_clean ORDER BY detected_at DESC LIMIT 12")->fetchAll();
+    $rows = $db->query("
+        SELECT
+            a.plate_clean,
+            MAX(a.id) AS detection_id,
+            MAX(a.created_at) AS detected_at,
+            MAX(a.confidence) AS confidence,
+            TIMESTAMPDIFF(SECOND, MAX(a.created_at), NOW()) AS age_seconds
+        FROM alpr_detections a
+        WHERE a.camera = 'entrance'
+          AND a.created_at > DATE_SUB(NOW(), INTERVAL 10 MINUTE)
+        GROUP BY a.plate_clean
+        ORDER BY detected_at DESC
+        LIMIT 12
+    ")->fetchAll();
 
     $active = $db->prepare("SELECT EXISTS(SELECT 1 FROM parking_sessions WHERE plate_number=? AND status='ACTIVE')");
     $pendingSelf = $db->prepare("SELECT EXISTS(SELECT 1 FROM visitors WHERE plate_number=? AND status='PENDING' AND source='self_signin' AND created_at > DATE_SUB(NOW(), INTERVAL 30 MINUTE))");
+    $snapLookup = $db->prepare("SELECT id, snapshot_path FROM alpr_detections WHERE camera = 'entrance' AND plate_clean = ? AND snapshot_path IS NOT NULL AND snapshot_path <> '' AND created_at > DATE_SUB(NOW(), INTERVAL 15 MINUTE) ORDER BY id DESC LIMIT 1");
 
     $cars = [];
     foreach ($rows as $row) {
@@ -28,6 +40,19 @@ try {
         $pendingSelf->execute([$plate]);
         $hasPending = !$inside && (bool)$pendingSelf->fetchColumn();
         $age = max(0, (int)$row['age_seconds']);
+
+        // Resolve live Gate 1 camera photo only if an actual image exists on disk or R2 (never exposes raw path)
+        $cameraPhoto = null;
+        $snapLookup->execute([$plate]);
+        $snapRow = $snapLookup->fetch();
+        if ($snapRow && !empty($snapRow['snapshot_path'])) {
+            $rawSnap = trim((string)$snapRow['snapshot_path']);
+            $hasRealPhoto = preg_match('#^https?://#i', $rawSnap) === 1
+                || R2StorageService::resolveLocalSnapshotFile($rawSnap) !== null;
+            if ($hasRealPhoto) {
+                $cameraPhoto = '../api/driver/camera-image.php?id=' . (int)$snapRow['id'];
+            }
+        }
 
         if ($inside) {
             $badge = 'ALREADY_INSIDE';
@@ -49,6 +74,7 @@ try {
             'age_seconds'      => $age,
             'time_ago'         => $age < 60 ? 'Just now' : (int)floor($age / 60) . ' min ago',
             'camera_name'      => 'Gate 1 Entrance Camera',
+            'camera_photo'     => $cameraPhoto,
             'already_inside'   => $inside,
             'has_pending_info' => $hasPending,
             'status_badge'     => $badge,
@@ -68,7 +94,6 @@ try {
             $cameraOnline = ($cameraStatus === 'OK' && $cameraLastSeenSeconds !== null && $cameraLastSeenSeconds <= 300);
         }
     } catch (Throwable) {
-        // Ignore if device_health is unavailable
     }
 
     $syncAgeSeconds = null;
@@ -85,7 +110,6 @@ try {
                 }
             }
         } catch (Throwable) {
-            // Table may not exist on all deployments
         }
     }
 

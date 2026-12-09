@@ -319,18 +319,48 @@ try {
         }
     }
 
-    // Mirror recent camera plates for public QR driver auto-selection & live telemetry
+    // Mirror recent camera plates & compact live entrance thumbnails for public QR driver auto-selection
     if ($hasAlprTable && $alprDetections) {
-        $chkAlpr = $pdo->prepare('SELECT 1 FROM alpr_detections WHERE camera = ? AND plate_clean = ? AND created_at = ? LIMIT 1');
+        $liveSnapDir = __DIR__ . '/../../storage/snapshots/live_entrance';
+        if (!is_dir($liveSnapDir)) {
+            @mkdir($liveSnapDir, 0755, true);
+        }
+        // Self-clean thumbnails older than 2 hours so live hosting disk footprint stays < 2 MB
+        $cutoffTs = time() - 7200;
+        foreach (glob($liveSnapDir . '/*.jpg') ?: [] as $oldThumb) {
+            if (@filemtime($oldThumb) < $cutoffTs) {
+                @unlink($oldThumb);
+            }
+        }
+
+        $chkAlpr = $pdo->prepare('SELECT id, snapshot_path FROM alpr_detections WHERE camera = ? AND plate_clean = ? AND created_at = ? LIMIT 1');
+        $updAlprSnap = $pdo->prepare('UPDATE alpr_detections SET snapshot_path = ? WHERE id = ?');
         $insAlpr = $pdo->prepare('INSERT INTO alpr_detections (camera, plate_raw, plate_clean, confidence, snapshot_path, created_at) VALUES (?, ?, ?, ?, ?, ?)');
         foreach ($alprDetections as $det) {
             if (!is_array($det) || empty($det['plate_clean']) || empty($det['created_at'])) continue;
             $camRole = strtolower((string)($det['camera'] ?? 'entrance')) === 'exit' ? 'exit' : 'entrance';
             $plateClean = substr((string)preg_replace('/[^A-Z0-9]/', '', strtoupper((string)$det['plate_clean'])), 0, 20);
             if ($plateClean === '') continue;
+
+            $snapVal = $det['snapshot_url'] ?? $det['snapshot_key'] ?? $det['snapshot_path'] ?? null;
+            if ($camRole === 'entrance' && !empty($det['thumb_b64']) && is_string($det['thumb_b64']) && strlen($det['thumb_b64']) <= 110000) {
+                $bin = base64_decode($det['thumb_b64'], true);
+                if (is_string($bin) && strlen($bin) >= 100 && strlen($bin) <= 75000 && str_starts_with($bin, "\xFF\xD8\xFF")) {
+                    $tsTag = preg_replace('/[^0-9]/', '', (string)$det['created_at']) ?: date('YmdHis');
+                    $thumbFileName = $plateClean . '_' . $tsTag . '.jpg';
+                    $thumbAbsPath = $liveSnapDir . DIRECTORY_SEPARATOR . $thumbFileName;
+                    if (!is_file($thumbAbsPath)) {
+                        @file_put_contents($thumbAbsPath, $bin, LOCK_EX);
+                    }
+                    if (is_file($thumbAbsPath)) {
+                        $snapVal = 'storage/snapshots/live_entrance/' . $thumbFileName;
+                    }
+                }
+            }
+
             $chkAlpr->execute([$camRole, $plateClean, $det['created_at']]);
-            if (!$chkAlpr->fetchColumn()) {
-                $snapVal = $det['snapshot_url'] ?? $det['snapshot_key'] ?? $det['snapshot_path'] ?? null;
+            $existingAlpr = $chkAlpr->fetch();
+            if (!$existingAlpr) {
                 $insAlpr->execute([
                     $camRole,
                     substr((string)($det['plate_raw'] ?? $plateClean), 0, 30),
@@ -339,6 +369,8 @@ try {
                     $snapVal !== null ? substr((string)$snapVal, 0, 255) : null,
                     $det['created_at'],
                 ]);
+            } elseif ($snapVal !== null && str_starts_with((string)$snapVal, 'storage/snapshots/live_entrance/') && ($existingAlpr['snapshot_path'] ?? '') !== $snapVal) {
+                $updAlprSnap->execute([substr((string)$snapVal, 0, 255), (int)$existingAlpr['id']]);
             }
         }
     }

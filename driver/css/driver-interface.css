@@ -11,13 +11,50 @@
 .cam-header-title { flex-wrap: wrap; min-width: 0; gap: 7px; text-transform: none; letter-spacing: 0; line-height: 1.5; font-size: 12px; }
 .cam-section-hint { color: #486987; line-height: 1.6; letter-spacing: 0; font-size: 12px; }
 .btn-cam-refresh { min-height: 36px; border-radius: 8px; flex-shrink: 0; }
-.cam-cars-carousel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; overflow: visible; padding-bottom: 4px; }
-.cam-car-card { width: auto; min-width: 0; padding: 10px; border-radius: 12px; border-color: #d8e6f5; box-shadow: 0 2px 8px #173b6008; }
-.cam-car-card-top { flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
+.cam-carousel-shell { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.cam-cars-carousel {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 10px;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scroll-snap-type: x mandatory;
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 2px 10px;
+    scrollbar-width: thin;
+    scrollbar-color: #93c5fd #e2e8f0;
+}
+.cam-slide-btn {
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    min-height: 30px !important;
+    border-radius: 50%;
+    border: 1px solid #b8d4f0;
+    background: #ffffff;
+    color: #116fc7;
+    font-size: 20px;
+    font-weight: 800;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(17, 111, 199, 0.14);
+    padding: 0;
+}
+.cam-slide-btn:hover:not(:disabled) { background: #116fc7; color: #ffffff; border-color: #116fc7; }
+.cam-slide-btn:disabled { opacity: 0.32; cursor: default; }
+.cam-car-card { flex: 0 0 186px !important; width: 186px !important; min-width: 186px !important; max-width: 186px !important; scroll-snap-align: start; padding: 10px; border-radius: 12px; border-color: #d8e6f5; box-shadow: 0 2px 8px #173b6008; }
+.cam-car-card-top { flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
 .cam-car-time { font-size: 10px; color: #55718d; }
 .cam-car-status-pill { font-size: 9px; letter-spacing: .02em; border-radius: 5px; }
-.cam-car-thumb { width: 100%; height: 94px; object-fit: contain; background: #edf4fc; border-radius: 9px; border-color: #e0eaf5; }
-.cam-car-placeholder-thumb { height: 94px; width: 100%; display: flex; flex-direction: column; gap: 3px; align-items: center; justify-content: center; border-radius: 9px; background: #edf4fc; border: 1px solid #e0eaf5; }
+.cam-car-thumb { width: 100%; height: 96px; object-fit: cover; background: #0f172a; border-radius: 8px; border: 1px solid #d5e4f3; display: block; }
+.cam-car-placeholder-thumb { height: 96px; width: 100%; display: flex; flex-direction: column; gap: 3px; align-items: center; justify-content: center; border-radius: 8px; background: #edf4fc; border: 1px solid #e0eaf5; }
 .cam-car-placeholder-thumb .cam-car-symbol { display: block; width: 92px; height: 49px; max-width: 100%; object-fit: contain; }
 .cam-car-placeholder-thumb > span { font: 10px/1.4 system-ui, sans-serif; color: #55718d; }
 .cam-car-plate-wrap { margin: 10px 0; }
@@ -95,6 +132,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid #116fc7; outline-
     .driver-toast { width: calc(100% - 24px); min-width: 0; max-width: none; overflow-wrap: anywhere; bottom: max(12px, env(safe-area-inset-bottom)); }
 }
 @media screen and (max-width: 380px) {
-    .cam-cars-carousel { grid-template-columns: minmax(0, 1fr); }
+    .cam-car-card { flex: 0 0 172px !important; width: 172px !important; min-width: 172px !important; max-width: 172px !important; }
+    .cam-slide-btn { display: none; }
     .cam-section-footer > button { width: 100%; }
 }
