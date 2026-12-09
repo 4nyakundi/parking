@@ -174,6 +174,16 @@ $config = [
         'connect_timeout' => 8,
     ],
 
+    // Supabase PostgreSQL Mirror (Runs simultaneously alongside cPanel MySQL)
+    // Credentials are supplied via config/secrets.local.php or PARKING_SUPABASE_* env vars.
+    'supabase' => [
+        'enabled'          => false,
+        'url'              => '',
+        'service_role_key' => '',
+        'secret_key'       => '',
+        'timeout_seconds'  => 12,
+    ],
+
     // Cloudflare R2 (S3-Compatible Object Storage for ANPR & Gate Pictures)
     // Credentials are supplied via config/secrets.local.php or PARKING_R2_* env vars.
     'r2' => [
@@ -243,6 +253,9 @@ foreach ([
     'PARKING_R2_BUCKET' => ['r2', 'bucket'],
     'PARKING_R2_ENDPOINT' => ['r2', 'endpoint'],
     'PARKING_R2_PUBLIC_BASE_URL' => ['r2', 'public_base_url'],
+    'PARKING_SUPABASE_URL' => ['supabase', 'url'],
+    'PARKING_SUPABASE_SERVICE_ROLE_KEY' => ['supabase', 'service_role_key'],
+    'PARKING_SUPABASE_SECRET_KEY' => ['supabase', 'secret_key'],
 ] as $variable => [$section, $key]) {
     $value = getenv($variable);
     if ($value !== false) $config[$section][$key] = $value;
@@ -250,6 +263,7 @@ foreach ([
 foreach ([
     'PARKING_CLOUD_DB_ENABLED' => ['cloud_db', 'enabled'],
     'PARKING_R2_ENABLED' => ['r2', 'enabled'],
+    'PARKING_SUPABASE_ENABLED' => ['supabase', 'enabled'],
 ] as $variable => [$section, $key]) {
     $value = getenv($variable);
     if ($value !== false) {

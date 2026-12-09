@@ -73,13 +73,17 @@ while (true) {
                 CloudSyncService::consumeUrgentSync(); // Covered by full segment
                 $res = CloudSyncService::syncPendingBatch($batchSize);
                 if (!empty($res['ok'])) {
+                    $sbInfo = is_array($res['supabase'] ?? null)
+                        ? (!empty($res['supabase']['ok']) ? ', Supabase=OK' : ', Supabase=WARN')
+                        : '';
                     daemon_log(
                         sprintf(
-                            'SCHEDULED OK: +%d sessions, +%d vehicles, +%d R2, pulled %d QR check-in(s)',
+                            'SCHEDULED OK: +%d sessions, +%d vehicles, +%d R2, pulled %d QR check-in(s)%s',
                             (int)($res['session_count'] ?? 0),
                             (int)($res['vehicle_count'] ?? 0),
                             (int)($res['media_count'] ?? 0),
-                            (int)($res['pulled_requests'] ?? 0)
+                            (int)($res['pulled_requests'] ?? 0),
+                            $sbInfo
                         ),
                         $logFile
                     );
@@ -101,13 +105,17 @@ while (true) {
                     $lastUrgentRunAt = time();
                     if (!empty($delta['ok'])) {
                         if ($urgentReason !== 'two_way_pull' || (int)($delta['session_count'] ?? 0) > 0 || (int)($delta['pulled_requests'] ?? 0) > 0) {
+                            $sbInfo = is_array($delta['supabase'] ?? null)
+                                ? (!empty($delta['supabase']['ok']) ? ', Supabase=OK' : ', Supabase=WARN')
+                                : '';
                             daemon_log(
                                 sprintf(
-                                    'LIVE RELAY (%s) OK: +%d sessions, %d entrance reads, pulled %d QR',
+                                    'LIVE RELAY (%s) OK: +%d sessions, %d entrance reads, pulled %d QR%s',
                                     $urgentReason,
                                     (int)($delta['session_count'] ?? 0),
                                     (int)($delta['alpr_count'] ?? 0),
-                                    (int)($delta['pulled_requests'] ?? 0)
+                                    (int)($delta['pulled_requests'] ?? 0),
+                                    $sbInfo
                                 ),
                                 $logFile
                             );

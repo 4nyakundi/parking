@@ -17,12 +17,15 @@ declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/cloud_db.php';
 require_once __DIR__ . '/r2_storage_service.php';
+require_once __DIR__ . '/supabase_sync_service.php';
 
 class CloudSyncService
 {
     private const STATE_TABLE = 'cloud_sync_state';
     private const MEDIA_TABLE = 'cloud_sync_media';
     private const URGENT_FLAG_FILE = __DIR__ . '/../storage/logs/sync-urgent.flag';
+    /** @var array<string, mixed>|null */
+    private static ?array $lastSupabaseRun = null;
 
     /**
      * Zero-blocking signal for the background Cloud Sync daemon to relay new
@@ -99,6 +102,7 @@ class CloudSyncService
                 'alpr_count'      => count($alprDetections),
                 'media_count'     => count($mediaAssets),
                 'pulled_requests' => $pulledRequests,
+                'supabase'        => self::$lastSupabaseRun,
             ];
         } catch (Throwable $e) {
             error_log('CloudSyncService::syncUrgentDelta Error: ' . $e->getMessage());
@@ -325,6 +329,7 @@ class CloudSyncService
                     'vehicle_count'   => 0,
                     'media_count'     => 0,
                     'pulled_requests' => $pulledRequests,
+                    'supabase'        => self::$lastSupabaseRun,
                     'message'         => $msg,
                 ];
             }
@@ -336,6 +341,7 @@ class CloudSyncService
                 'vehicle_count'   => $vehicleCount,
                 'media_count'     => $mediaCount,
                 'pulled_requests' => $pulledRequests,
+                'supabase'        => self::$lastSupabaseRun,
                 'message'         => "Synchronized {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), and {$mediaCount} picture asset(s) to Cloud Mirror.",
             ];
         } catch (Throwable $e) {
@@ -389,6 +395,44 @@ class CloudSyncService
         }
         $timestamp = (int)self::getState($db, 'last_success_at', '0');
         return $timestamp > 0 ? date('Y-m-d H:i:s', $timestamp) : null;
+    }
+
+    public static function lastSupabaseSyncAt(): ?string
+    {
+        try {
+            $db = get_db();
+            $tableCheck = $db->prepare('
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = ?
+            ');
+            $tableCheck->execute([self::STATE_TABLE]);
+            if ((int)$tableCheck->fetchColumn() === 0) {
+                return null;
+            }
+            $timestamp = (int)self::getState($db, 'supabase_last_success_at', '0');
+            return $timestamp > 0 ? date('Y-m-d H:i:s', $timestamp) : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    public static function lastSupabaseError(): ?string
+    {
+        try {
+            $db = get_db();
+            $tableCheck = $db->prepare('
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = ?
+            ');
+            $tableCheck->execute([self::STATE_TABLE]);
+            if ((int)$tableCheck->fetchColumn() === 0) {
+                return null;
+            }
+            $err = trim(self::getState($db, 'supabase_last_error', ''));
+            return $err !== '' ? $err : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     public static function uploadedMediaCount(): int
@@ -988,6 +1032,43 @@ class CloudSyncService
             }
         }
 
+        // Simultaneous Supabase PostgreSQL mirror (strictly fault-isolated from cPanel MySQL)
+        self::$lastSupabaseRun = null;
+        if (SupabaseSyncService::isEnabled()) {
+            try {
+                self::ensureStateTable($db);
+                $sbRes = SupabaseSyncService::syncBatch(
+                    $sessions,
+                    $vehicles,
+                    $deviceHealth,
+                    $alprDetections,
+                    $mediaAssets,
+                    $staffUsers,
+                    $cloudUsers,
+                    $destinations,
+                    $heartbeat,
+                    $timeoutOverride,
+                    'dual_sync'
+                );
+                self::$lastSupabaseRun = $sbRes;
+                if (!empty($sbRes['ok'])) {
+                    self::setState($db, 'supabase_last_success_at', (string)time());
+                    self::setState($db, 'supabase_last_error', '');
+                } else {
+                    $sbErr = implode('; ', $sbRes['errors'] ?? ['Unknown Supabase error']);
+                    self::setState($db, 'supabase_last_error', substr($sbErr, 0, 250));
+                    error_log('CloudSyncService Supabase mirror warning: ' . $sbErr);
+                }
+            } catch (Throwable $sbEx) {
+                self::$lastSupabaseRun = ['ok' => false, 'counts' => [], 'errors' => [$sbEx->getMessage()]];
+                try {
+                    self::setState($db, 'supabase_last_error', substr($sbEx->getMessage(), 0, 250));
+                } catch (Throwable) {
+                }
+                error_log('CloudSyncService Supabase mirror exception: ' . $sbEx->getMessage());
+            }
+        }
+
         if (!$httpSuccess) {
             return false;
         }
@@ -1003,9 +1084,13 @@ class CloudSyncService
             $pulledRequests = self::ingestPulledDriverRequests($db, $pendingDriverRequests);
         }
 
+        $sbTag = '';
+        if (self::$lastSupabaseRun !== null) {
+            $sbTag = !empty(self::$lastSupabaseRun['ok']) ? ' + Supabase OK' : ' (Supabase retry pending)';
+        }
         self::recordHealth(
             $db,
-            'Synchronized ' . count($sessions) . ' session(s), ' . count($vehicles) . ' vehicle(s), ' . count($mediaAssets) . ' media asset(s), pulled ' . $pulledRequests . ' QR check-in(s)'
+            'Synchronized ' . count($sessions) . ' session(s), ' . count($vehicles) . ' vehicle(s), ' . count($mediaAssets) . ' media asset(s), pulled ' . $pulledRequests . ' QR check-in(s)' . $sbTag
         );
         return true;
     }

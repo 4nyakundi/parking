@@ -46,16 +46,21 @@ try {
         }
         $r2Cfg = $config['r2'] ?? [];
         $cloudDbCfg = $config['cloud_db'] ?? [];
+        $supabaseCfg = $config['supabase'] ?? [];
 
         echo json_encode([
             'ok'   => true,
             'data' => [
-                'enabled'              => (bool)($sCfg['enabled'] ?? true),
-                'transport'            => (string)($sCfg['transport'] ?? 'auto'),
-                'endpoint'             => $sCfg['endpoint'] ?? 'http://127.0.0.1/parking/cloud/api/ingest.php',
-                'cloud_db_enabled'     => !empty($cloudDbCfg['enabled']) && !empty($cloudDbCfg['host']),
-                'cloud_db_host'        => !empty($cloudDbCfg['enabled']) ? (string)($cloudDbCfg['host'] ?? '') : '',
-                'r2_enabled'           => R2StorageService::isEnabled(),
+                'enabled'                  => (bool)($sCfg['enabled'] ?? true),
+                'transport'                => (string)($sCfg['transport'] ?? 'auto'),
+                'endpoint'                 => $sCfg['endpoint'] ?? 'http://127.0.0.1/parking/cloud/api/ingest.php',
+                'cloud_db_enabled'         => !empty($cloudDbCfg['enabled']) && !empty($cloudDbCfg['host']),
+                'cloud_db_host'            => !empty($cloudDbCfg['enabled']) ? (string)($cloudDbCfg['host'] ?? '') : '',
+                'supabase_enabled'         => SupabaseSyncService::isEnabled(),
+                'supabase_url'             => SupabaseSyncService::isEnabled() ? (string)($supabaseCfg['url'] ?? '') : '',
+                'supabase_last_synced_at'  => CloudSyncService::lastSupabaseSyncAt(),
+                'supabase_last_error'      => CloudSyncService::lastSupabaseError(),
+                'r2_enabled'               => R2StorageService::isEnabled(),
                 'r2_bucket'            => (string)($r2Cfg['bucket'] ?? ''),
                 'uploaded_media_count' => CloudSyncService::uploadedMediaCount(),
                 'batch_size'           => (int)($sCfg['batch_size'] ?? 50),
@@ -93,14 +98,19 @@ try {
             $sessionCount = (int)($res['session_count'] ?? 0);
             $vehicleCount = (int)($res['vehicle_count'] ?? 0);
             $mediaCount = (int)($res['media_count'] ?? 0);
+            $sbRes = $res['supabase'] ?? null;
+            $sbLog = is_array($sbRes)
+                ? (!empty($sbRes['ok']) ? ' | Supabase mirror: OK' : ' | Supabase mirror: WARN (' . implode('; ', $sbRes['errors'] ?? []) . ')')
+                : '';
             echo json_encode([
                 'ok'            => true,
                 'synced'        => $syncedCount,
                 'session_count' => $sessionCount,
                 'vehicle_count' => $vehicleCount,
                 'media_count'   => $mediaCount,
+                'supabase'      => $sbRes,
                 'message'       => $res['message'],
-                'log'           => "[" . date('H:i:s') . "] Processed segment: {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), {$mediaCount} R2 picture(s).\n[" . date('H:i:s') . "] Batch request completed.",
+                'log'           => "[" . date('H:i:s') . "] Processed segment: {$sessionCount} session(s), {$vehicleCount} vehicle profile(s), {$mediaCount} R2 picture(s){$sbLog}.\n[" . date('H:i:s') . "] Batch request completed.",
             ]);
             exit;
         } else {

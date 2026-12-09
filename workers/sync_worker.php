@@ -130,10 +130,13 @@ try {
         }
     } while ($drainMode && $batchesRun < $maxBatches);
 
-    echo "Synchronized {$totalSessions} session(s), {$totalVehicles} vehicle profile(s), {$totalMedia} R2 picture(s), pulled {$totalPulled} QR check-in(s) across {$batchesRun} segment(s).\n";
+    $sbTag = SupabaseSyncService::isEnabled()
+        ? (CloudSyncService::lastSupabaseError() === null ? ' + Supabase OK' : ' + Supabase WARN')
+        : '';
+    echo "Synchronized {$totalSessions} session(s), {$totalVehicles} vehicle profile(s), {$totalMedia} R2 picture(s), pulled {$totalPulled} QR check-in(s) across {$batchesRun} segment(s){$sbTag}.\n";
     updateCloudHealth(
         'OK',
-        "Synced {$totalSessions} session(s), {$totalVehicles} vehicle(s), {$totalMedia} R2, pulled {$totalPulled} QR (every {$interval}m)"
+        "Synced {$totalSessions} session(s), {$totalVehicles} vehicle(s), {$totalMedia} R2, pulled {$totalPulled} QR{$sbTag} (every {$interval}m)"
     );
     // Keep local polling table lean automatically
     CloudSyncService::pruneLocalEvents(get_db(), 24, 200);
