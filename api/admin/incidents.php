@@ -31,6 +31,7 @@ admin_require_mutation($action, [
     'crisis_broadcast',
     'clear_crisis'
 ]);
+session_write_close();
 
 function incident_audit(PDO $db, array $user, string $action, string $entity, string $id, array $data): void
 {

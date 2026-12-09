@@ -5,8 +5,12 @@ require_once __DIR__ . '/plate_helper.php';
 require_once __DIR__ . '/phone_helper.php';
 function guard_pending_snapshot(PDO $db): array
 {
-    // Older installations do not have the optional Data Bank profile columns.
-    $columns = array_column($db->query('SHOW COLUMNS FROM registered_vehicles')->fetchAll(), 'Field');
+    // Older installations do not have the optional Data Bank profile columns (cached once per process).
+    static $regCols = null;
+    if ($regCols === null) {
+        $regCols = array_column($db->query('SHOW COLUMNS FROM registered_vehicles')->fetchAll(), 'Field');
+    }
+    $columns = $regCols;
     $visitCount = in_array('visit_count', $columns, true) ? 'rv.visit_count' : '0';
     $frequent = in_array('is_frequent', $columns, true) ? 'rv.is_frequent' : '0';
     $defaultDestination = in_array('default_destination', $columns, true) ? 'rv.default_destination' : 'NULL';

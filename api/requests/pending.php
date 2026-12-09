@@ -14,6 +14,7 @@ require_once __DIR__ . '/../../includes/phone_helper.php';
 
 // Guards, supervisors, admins can view pending queue
 require_auth(true);
+session_write_close();
 
 try {
     $db = get_db();

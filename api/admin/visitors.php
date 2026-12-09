@@ -12,6 +12,7 @@ require_once __DIR__ . '/../../includes/plate_helper.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 
 require_role(['supervisor', 'admin'], true);
+session_write_close();
 
 try {
     $db = get_db();

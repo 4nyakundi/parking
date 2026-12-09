@@ -55,9 +55,13 @@ $vehicles       = $data['vehicles'] ?? [];
 $deviceHealth   = $data['device_health'] ?? [];
 $alprDetections = $data['alpr_detections'] ?? [];
 $mediaAssets    = $data['media_assets'] ?? [];
+$staffUsers     = $data['staff_users'] ?? [];
+$destinations   = $data['destinations'] ?? [];
 
 if (!is_array($sessions) || !is_array($vehicles) || !is_array($deviceHealth) || !is_array($alprDetections) || !is_array($mediaAssets)
-    || count($sessions) + count($vehicles) > 1000 || count($deviceHealth) > 20 || count($alprDetections) > 50 || count($mediaAssets) > 500) {
+    || !is_array($staffUsers) || !is_array($destinations)
+    || count($sessions) + count($vehicles) > 1000 || count($deviceHealth) > 20 || count($alprDetections) > 50 || count($mediaAssets) > 500
+    || count($staffUsers) > 100 || count($destinations) > 200) {
     http_response_code(400);
     echo json_encode(['ok' => false, 'error' => 'Invalid or oversized sync segment.']);
     exit;
@@ -335,6 +339,58 @@ try {
                     $snapVal !== null ? substr((string)$snapVal, 0, 255) : null,
                     $det['created_at'],
                 ]);
+            }
+        }
+    }
+
+    // Mirror staff roster metadata (never overwrites existing domain passwords or PINs)
+    $hasUsersTable = (bool)$pdo->query("SHOW TABLES LIKE 'users'")->fetch();
+    if ($hasUsersTable && $staffUsers) {
+        $allowedRoles = ['guard', 'supervisor', 'admin'];
+        $uUpsert = $pdo->prepare('
+            INSERT INTO users (username, full_name, role, phone, is_active, last_login_at, created_at)
+            VALUES (:username, :full_name, :role, :phone, :active, :last_login, :created_at)
+            ON DUPLICATE KEY UPDATE
+                full_name     = VALUES(full_name),
+                role          = VALUES(role),
+                phone         = COALESCE(NULLIF(VALUES(phone), ""), phone),
+                is_active     = VALUES(is_active),
+                last_login_at = GREATEST(COALESCE(last_login_at, "1970-01-01"), COALESCE(VALUES(last_login_at), "1970-01-01"))
+        ');
+        foreach ($staffUsers as $su) {
+            if (!is_array($su) || empty($su['username']) || empty($su['full_name'])) continue;
+            $role = in_array($su['role'] ?? '', $allowedRoles, true) ? $su['role'] : 'guard';
+            $uUpsert->execute([
+                ':username'   => substr((string)$su['username'], 0, 50),
+                ':full_name'  => substr((string)$su['full_name'], 0, 100),
+                ':role'       => $role,
+                ':phone'      => isset($su['phone']) ? substr((string)$su['phone'], 0, 20) : null,
+                ':active'     => !empty($su['is_active']) ? 1 : 0,
+                ':last_login' => !empty($su['last_login_at']) ? (string)$su['last_login_at'] : null,
+                ':created_at' => !empty($su['created_at']) ? (string)$su['created_at'] : date('Y-m-d H:i:s'),
+            ]);
+        }
+    }
+
+    // Mirror mall tenant/destination directory cleanly
+    $hasDestTable = (bool)$pdo->query("SHOW TABLES LIKE 'destinations'")->fetch();
+    if ($hasDestTable && $destinations) {
+        $chkDest = $pdo->prepare('SELECT id FROM destinations WHERE name = ? LIMIT 1');
+        $updDest = $pdo->prepare('UPDATE destinations SET unit_code = COALESCE(NULLIF(?, ""), unit_code), floor_level = COALESCE(NULLIF(?, ""), floor_level), category = COALESCE(NULLIF(?, ""), category), is_active = ? WHERE id = ?');
+        $insDest = $pdo->prepare('INSERT INTO destinations (name, unit_code, floor_level, category, is_active) VALUES (?, ?, ?, ?, ?)');
+        foreach ($destinations as $dest) {
+            if (!is_array($dest) || empty($dest['name'])) continue;
+            $dName = substr((string)$dest['name'], 0, 120);
+            $dUnit = substr((string)($dest['unit_code'] ?? ''), 0, 20);
+            $dFloor = substr((string)($dest['floor_level'] ?? ''), 0, 40);
+            $dCat = substr((string)($dest['category'] ?? ''), 0, 60);
+            $dAct = !empty($dest['is_active']) ? 1 : 0;
+            $chkDest->execute([$dName]);
+            $dId = (int)($chkDest->fetchColumn() ?: 0);
+            if ($dId > 0) {
+                $updDest->execute([$dUnit, $dFloor, $dCat, $dAct, $dId]);
+            } else {
+                $insDest->execute([$dName, $dUnit ?: null, $dFloor ?: null, $dCat ?: null, $dAct]);
             }
         }
     }

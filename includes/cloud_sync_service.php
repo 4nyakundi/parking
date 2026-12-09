@@ -22,6 +22,112 @@ class CloudSyncService
 {
     private const STATE_TABLE = 'cloud_sync_state';
     private const MEDIA_TABLE = 'cloud_sync_media';
+    private const URGENT_FLAG_FILE = __DIR__ . '/../storage/logs/sync-urgent.flag';
+
+    /**
+     * Zero-blocking signal for the background Cloud Sync daemon to relay new
+     * entrance plates or sessions immediately (<0.2ms, no outbound HTTP inside Apache).
+     */
+    public static function notifyUrgentSync(string $reason = 'event'): void
+    {
+        try {
+            $dir = dirname(self::URGENT_FLAG_FILE);
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0777, true);
+            }
+            @file_put_contents(self::URGENT_FLAG_FILE, time() . ':' . substr($reason, 0, 40), LOCK_EX);
+        } catch (Throwable) {
+            // Never interrupt local gate operations
+        }
+    }
+
+    /**
+     * Consume and clear any pending urgent sync signal (used by background daemon).
+     */
+    public static function consumeUrgentSync(): ?string
+    {
+        if (!is_file(self::URGENT_FLAG_FILE)) {
+            return null;
+        }
+        $content = @file_get_contents(self::URGENT_FLAG_FILE);
+        @unlink(self::URGENT_FLAG_FILE);
+        return is_string($content) && $content !== '' ? trim($content) : 'urgent';
+    }
+
+    /**
+     * Fast delta push for urgent gate events (unsynced sessions + recent entrance reads + health).
+     * Runs strictly inside background CLI workers, never blocking Apache.
+     *
+     * @return array<string, mixed>
+     */
+    public static function syncUrgentDelta(int $sessionLimit = 25): array
+    {
+        try {
+            $config = get_config();
+            if (empty($config['cloud_sync']['enabled'])) {
+                return ['ok' => false, 'error' => 'Cloud synchronization is disabled.'];
+            }
+
+            $db = get_db();
+            self::ensureStateTable($db);
+            self::ensureMediaTable($db);
+
+            $sessions = self::fetchPendingSessions($db, max(1, min(100, $sessionLimit)));
+            $deviceHealth = self::fetchDeviceHealth($db);
+            $alprDetections = self::fetchRecentEntrancePlates($db);
+            $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
+
+            $pulledRequests = 0;
+            $ok = self::transmitRecords(
+                $sessions,
+                [],
+                $deviceHealth,
+                $alprDetections,
+                $mediaAssets,
+                true,
+                $pulledRequests,
+                12
+            );
+            if (!$ok) {
+                return ['ok' => false, 'error' => 'Urgent delta sync failed; will retry on next cycle.'];
+            }
+
+            return [
+                'ok'              => true,
+                'session_count'   => count($sessions),
+                'alpr_count'      => count($alprDetections),
+                'media_count'     => count($mediaAssets),
+                'pulled_requests' => $pulledRequests,
+            ];
+        } catch (Throwable $e) {
+            error_log('CloudSyncService::syncUrgentDelta Error: ' . $e->getMessage());
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Prune stale short-polling rows from `events` (>24h old) while always preserving
+     * at least the newest 200 rows so MAX(id) and active polling cursors never reset.
+     */
+    public static function pruneLocalEvents(PDO $db, int $retainHours = 24, int $minKeepRows = 200): int
+    {
+        try {
+            $cutoffIdStmt = $db->prepare('SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET :off');
+            $cutoffIdStmt->bindValue(':off', max(10, $minKeepRows), PDO::PARAM_INT);
+            $cutoffIdStmt->execute();
+            $keepBelowId = $cutoffIdStmt->fetchColumn();
+            if ($keepBelowId === false) {
+                return 0;
+            }
+            $del = $db->prepare('DELETE FROM events WHERE id < :max_id AND created_at < DATE_SUB(NOW(), INTERVAL :hrs HOUR) LIMIT 5000');
+            $del->bindValue(':max_id', (int)$keepBelowId, PDO::PARAM_INT);
+            $del->bindValue(':hrs', max(1, $retainHours), PDO::PARAM_INT);
+            $del->execute();
+            return $del->rowCount();
+        } catch (Throwable) {
+            return 0;
+        }
+    }
 
     public static function syncSession(int $sessionId): bool
     {
@@ -165,6 +271,8 @@ class CloudSyncService
             $vehicles = $vehicleLimit > 0 ? self::nextVehicleBatch($db, $vehicleLimit) : [];
             $deviceHealth = self::fetchDeviceHealth($db);
             $alprDetections = self::fetchRecentEntrancePlates($db);
+            $staffUsers = $sessionsOnly ? [] : self::fetchStaffUsers($db);
+            $destinations = $sessionsOnly ? [] : self::fetchDestinations($db);
 
             // Upload any new entry/exit/ALPR snapshots to Cloudflare R2 before syncing records
             $mediaAssets = self::syncMediaForRecords($db, $sessions, $alprDetections);
@@ -177,7 +285,10 @@ class CloudSyncService
                 $alprDetections,
                 $mediaAssets,
                 true,
-                $pulledRequests
+                $pulledRequests,
+                null,
+                $staffUsers,
+                $destinations
             );
             if (!$ok) {
                 return ['ok' => false, 'error' => 'Failed to synchronize the segment to Cloud Mirror. Local records remain unchanged.'];
@@ -543,6 +654,34 @@ class CloudSyncService
         }
     }
 
+    private static function fetchStaffUsers(PDO $db): array
+    {
+        try {
+            return $db->query('
+                SELECT username, full_name, role, phone, is_active, last_login_at, created_at
+                FROM users
+                ORDER BY id ASC
+                LIMIT 100
+            ')->fetchAll();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    private static function fetchDestinations(PDO $db): array
+    {
+        try {
+            return $db->query('
+                SELECT name, unit_code, floor_level, category, is_active
+                FROM destinations
+                ORDER BY id ASC
+                LIMIT 150
+            ')->fetchAll();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
     private static function fetchRecentEntrancePlates(PDO $db): array
     {
         try {
@@ -672,7 +811,9 @@ class CloudSyncService
         array $mediaAssets = [],
         bool $heartbeat = false,
         int &$pulledRequests = 0,
-        ?int $timeoutOverride = null
+        ?int $timeoutOverride = null,
+        array $staffUsers = [],
+        array $destinations = []
     ): bool {
         if (!$sessions && !$vehicles && !$mediaAssets && !$heartbeat) {
             return true;
@@ -715,6 +856,12 @@ class CloudSyncService
                     'alpr_detections' => $alprDetections,
                     'media_assets'    => $mediaAssets,
                 ];
+                if ($staffUsers) {
+                    $payload['staff_users'] = $staffUsers;
+                }
+                if ($destinations) {
+                    $payload['destinations'] = $destinations;
+                }
                 $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
                 $signature = hash_hmac('sha256', $jsonPayload, $hmacSecret);
 
@@ -1093,5 +1240,10 @@ class CloudSyncService
             VALUES ("cloud_sync", "OK", NOW(), :message)
             ON DUPLICATE KEY UPDATE status = "OK", last_checked_at = NOW(), message = VALUES(message)
         ')->execute([':message' => substr($message, 0, 255)]);
+        $db->prepare('
+            INSERT INTO device_health (device, status, last_checked_at, message)
+            VALUES ("internet", "OK", NOW(), "Cloud Mirror reachable from Mother PC")
+            ON DUPLICATE KEY UPDATE status = "OK", last_checked_at = NOW(), message = VALUES(message)
+        ')->execute();
     }
 }

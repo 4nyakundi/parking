@@ -14,6 +14,7 @@ require_once __DIR__ . '/../../includes/plate_helper.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 
 require_auth(true);
+session_write_close();
 
 $query = trim((string)($_GET['q'] ?? ''));
 

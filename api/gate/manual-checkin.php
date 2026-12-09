@@ -18,8 +18,10 @@ require_once __DIR__ . '/../../includes/printer_service.php';
 require_once __DIR__ . '/../../includes/whatsapp_service.php';
 require_once __DIR__ . '/../../includes/databank.php';
 require_once __DIR__.'/../../includes/vehicle_restrictions.php';
+require_once __DIR__ . '/../../includes/cloud_sync_service.php';
 
 $user = require_auth(true);
+session_write_close();
 
 $raw = file_get_contents('php://input');
 $input = json_decode($raw, true) ?? $_POST;
@@ -185,6 +187,9 @@ try {
         'handled_by'      => $user['full_name'],
         'time'            => date('H:i:s'),
     ]);
+
+    // Non-blocking signal for background Cloud Sync daemon
+    CloudSyncService::notifyUrgentSync('manual_checkin');
 
     echo json_encode([
         'ok'   => true,

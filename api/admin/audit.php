@@ -10,6 +10,7 @@ header('Content-Type: application/json; charset=utf-8');
 require_once __DIR__ . '/../../includes/auth.php';
 
 $user = require_role(['supervisor', 'admin'], true);
+session_write_close();
 
 try {
     $db = get_db();

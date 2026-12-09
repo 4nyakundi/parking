@@ -17,7 +17,7 @@ const GuardLive = (() => {
         const protectedApi = /\/api\//.test(url) && !/\/api\/auth\/(login|me)\.php/.test(url)
             && !/\/api\/driver\//.test(url);
         const epoch = generation;
-        if (protectedApi && options.method?.toUpperCase() === 'POST' && /(?:approve-session|manual-checkin|clear-exit|reprint-ticket|requests\/action|gate\/reject)\.php/.test(url) && connection !== 'Connected') {
+        if (protectedApi && options.method?.toUpperCase() === 'POST' && /(?:approve-session|manual-checkin|clear-exit|reprint-ticket|requests\/action|gate\/reject)\.php/.test(url) && connection === 'Unavailable') {
             throw new Error('Reconnect to the local server before recording this action.');
         }
         const isGet = !options.method || options.method.toUpperCase() === 'GET';
@@ -25,7 +25,7 @@ const GuardLive = (() => {
         if (key && getRequests.has(key)) return (await getRequests.get(key)).clone();
         const request = (async () => {
             const controller = new AbortController();
-            const timeout = isGet ? setTimeout(() => controller.abort(), 12000) : null;
+            const timeout = isGet ? setTimeout(() => controller.abort(), 20000) : null;
             try {
                 const response = await nativeFetch(input, { ...options, cache: isGet ? 'no-store' : options.cache,
                     signal: options.signal || (isGet ? controller.signal : undefined) });
@@ -94,7 +94,7 @@ const GuardLive = (() => {
             : overviewAge === null ? 'Waiting for live totals'
             : connection !== 'Connected' ? 'Last known totals · Reconnecting'
             : `Updated ${overviewAge}s ago`);
-        if (started && seconds !== null && seconds > 15 && connection === 'Connected') setConnection('Reconnecting');
+        if (started && seconds !== null && seconds > 30 && connection === 'Connected') setConnection('Reconnecting');
     }
     function expire() {
         if (!started && connection === 'Session expired') return;
@@ -262,7 +262,7 @@ const GuardLive = (() => {
         busy = true;
         const epoch = generation;
         try {
-            if (!initialized || snapshotNeeded || Date.now() - lastSnapshot > 10000) {
+            if (!initialized || snapshotNeeded || Date.now() - lastSnapshot > 30000) {
                 snapshotNeeded = false;
                 await takeSnapshot(epoch);
             }

@@ -13,6 +13,7 @@ require_once __DIR__ . '/../../includes/databank.php';
 
 // Requires logged in guard/supervisor/admin
 $user = require_auth(true);
+session_write_close();
 
 $rawPlate = trim((string)($_GET['plate'] ?? $_POST['plate'] ?? ''));
 if (empty($rawPlate)) {

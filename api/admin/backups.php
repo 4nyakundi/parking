@@ -14,6 +14,7 @@ $user = require_role(['supervisor', 'admin'], true);
 $action = $_GET['action'] ?? ($_POST['action'] ?? 'list');
 require_once __DIR__ . '/../../includes/admin_actions.php';
 admin_require_mutation($action, ['create']);
+session_write_close();
 
 try {
     $db = get_db();

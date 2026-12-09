@@ -22,6 +22,7 @@ $input = json_decode($raw, true) ?? $_POST;
 $action = $_GET['action'] ?? ($input['action'] ?? 'list');
 require_once __DIR__ . '/../../includes/admin_actions.php';
 admin_require_mutation($action, ['save', 'toggle_active']);
+session_write_close();
 
 try {
     $db = get_db();

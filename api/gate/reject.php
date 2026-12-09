@@ -13,6 +13,7 @@ require_once __DIR__ . '/../../includes/events.php';
 require_once __DIR__ . '/../../includes/plate_helper.php';
 
 $user = require_auth(true);
+session_write_close();
 
 $raw = file_get_contents('php://input');
 $input = json_decode($raw, true) ?? $_POST;

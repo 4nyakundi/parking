@@ -50,39 +50,54 @@ try {
         ];
     }
 
-    // 2. Compute LIVE Occupancy directly from database to prevent counter drift
-    // Occupied = COUNT(parking_sessions WHERE status = 'ACTIVE')
-    $cfg = require __DIR__ . '/../config/config.php';
+    // 2. Compute LIVE Occupancy directly from database using indexed range queries (zero full table scans)
+    $cfg = get_config();
     $capacity = (int)($cfg['app']['capacity'] ?? 60);
 
-    // Check system_settings if customized
-    $setStmt = $db->query('SELECT value FROM system_settings WHERE `key` = "capacity" LIMIT 1');
-    $dbCap = $setStmt->fetchColumn();
-    if ($dbCap !== false && is_numeric($dbCap)) {
-        $capacity = (int)$dbCap;
+    // Check system_settings (capacity + active_crisis_alert) in one single query
+    $crisis = null;
+    foreach ($db->query('SELECT `key`, value FROM system_settings WHERE `key` IN ("capacity", "active_crisis_alert")') as $sr) {
+        if ($sr['key'] === 'capacity' && is_numeric($sr['value'])) {
+            $capacity = (int)$sr['value'];
+        } elseif ($sr['key'] === 'active_crisis_alert' && !empty($sr['value'])) {
+            $crisisData = json_decode((string)$sr['value'], true);
+            if ($crisisData && !empty($crisisData['is_active'])) {
+                $crisis = $crisisData;
+            }
+        }
     }
 
-    $occStmt = $db->query('SELECT COUNT(*) FROM parking_sessions WHERE status = "ACTIVE"');
-    $occupied = (int)$occStmt->fetchColumn();
+    // Active occupancy & overstays in one indexed query (idx_sess_status_entry)
+    $actRow = $db->query('
+        SELECT
+            COUNT(*) AS occupied,
+            COALESCE(SUM(entry_time < DATE_SUB(NOW(), INTERVAL 2 HOUR)), 0) AS overstays
+        FROM parking_sessions
+        WHERE status = "ACTIVE"
+    ')->fetch();
+    $occupied = (int)($actRow['occupied'] ?? 0);
+    $overstays = (int)($actRow['overstays'] ?? 0);
     $available = max(0, $capacity - $occupied);
 
-    // 3. Count currently pending visitor requests
-    $pendStmt = $db->query('SELECT COUNT(*) FROM visitors WHERE status = "PENDING"');
+    // 3. Count currently pending visitor requests (indexed on idx_vis_status_created)
+    $pendStmt = $db->query('SELECT COUNT(*) FROM visitors WHERE status = "PENDING" AND created_at >= DATE_SUB(NOW(), INTERVAL 30 MINUTE)');
     $pendingCount = (int)$pendStmt->fetchColumn();
 
-    // 4. Compute Daily Operations Stats
-    $todayInStmt = $db->query('SELECT COUNT(*) FROM parking_sessions WHERE DATE(entry_time) = CURDATE()');
+    // 4. Compute Daily Operations Stats using sargable date ranges (uses idx_sess_entry & idx_sess_status_exit)
+    $todayInStmt = $db->query('SELECT COUNT(*) FROM parking_sessions WHERE entry_time >= CURDATE() AND entry_time < CURDATE() + INTERVAL 1 DAY');
     $todayEntries = (int)$todayInStmt->fetchColumn();
 
-    $todayOutStmt = $db->query('SELECT COUNT(*) FROM parking_sessions WHERE DATE(exit_time) = CURDATE() AND status = "COMPLETED"');
-    $todayExits = (int)$todayOutStmt->fetchColumn();
-
-    $overstayStmt = $db->query('SELECT COUNT(*) FROM parking_sessions WHERE status = "ACTIVE" AND entry_time < DATE_SUB(NOW(), INTERVAL 2 HOUR)');
-    $overstays = (int)$overstayStmt->fetchColumn();
-
-    $dwellStmt = $db->query('SELECT ROUND(AVG(TIMESTAMPDIFF(MINUTE, entry_time, exit_time))) FROM parking_sessions WHERE DATE(exit_time) = CURDATE() AND status = "COMPLETED"');
-    $avgDwell = $dwellStmt->fetchColumn();
-    $avgDwellMinutes = ($avgDwell !== false && $avgDwell !== null) ? (int)$avgDwell : 0;
+    $exitRow = $db->query('
+        SELECT
+            COUNT(*) AS today_exits,
+            ROUND(AVG(TIMESTAMPDIFF(MINUTE, entry_time, exit_time))) AS avg_dwell
+        FROM parking_sessions
+        WHERE status = "COMPLETED"
+          AND exit_time >= CURDATE()
+          AND exit_time < CURDATE() + INTERVAL 1 DAY
+    ')->fetch();
+    $todayExits = (int)($exitRow['today_exits'] ?? 0);
+    $avgDwellMinutes = (isset($exitRow['avg_dwell']) && $exitRow['avg_dwell'] !== null) ? (int)$exitRow['avg_dwell'] : 0;
 
     // 5. Read Device Health
     $devStmt = $db->query('SELECT device, status, message, TIMESTAMPDIFF(SECOND, last_checked_at, NOW()) AS age_seconds FROM device_health');
@@ -101,12 +116,6 @@ try {
             'last_checked_at' => date('Y-m-d H:i:s', time() - (int)$dr['age_seconds']),
         ];
     }
-
-    // 6. Active Crisis Alert
-    $crisisStmt = $db->query('SELECT value FROM system_settings WHERE `key` = "active_crisis_alert" LIMIT 1');
-    $crisisVal = $crisisStmt ? $crisisStmt->fetchColumn() : null;
-    $crisisData = $crisisVal ? json_decode((string)$crisisVal, true) : null;
-    $crisis = ($crisisData && !empty($crisisData['is_active'])) ? $crisisData : null;
 
     echo json_encode([
         'ok'            => true,

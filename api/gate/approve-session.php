@@ -22,6 +22,7 @@ require_once __DIR__ . '/../../includes/databank.php';
 require_once __DIR__.'/../../includes/vehicle_restrictions.php';
 
 $user = require_auth(true);
+session_write_close();
 
 $raw = file_get_contents('php://input');
 $input = json_decode($raw, true) ?? $_POST;
@@ -249,8 +250,8 @@ try {
         'time'             => date('H:i:s'),
     ]);
 
-    // 9. Asynchronously mirror session to Cloud Executive Dashboard
-    CloudSyncService::syncSession($sessionId);
+    // 9. Non-blocking signal for background Cloud Sync daemon (never blocks Apache or guard UI)
+    CloudSyncService::notifyUrgentSync('approve_session');
 
     echo json_encode([
         'ok'   => true,

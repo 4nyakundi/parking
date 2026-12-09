@@ -21,6 +21,7 @@ require_once __DIR__.'/../../includes/admin_actions.php';
 
 $user = require_auth(true);
 admin_require_mutation('clear_exit',['clear_exit']);
+session_write_close();
 
 $raw = file_get_contents('php://input');
 $input = json_decode($raw, true) ?? $_POST;
@@ -245,8 +246,8 @@ try {
         'time'             => date('H:i:s'),
     ]);
 
-    // Mirror exit completion to Cloud Executive Dashboard
-    CloudSyncService::syncSession($sessId);
+    // Non-blocking signal for background Cloud Sync daemon (never blocks Apache or guard UI)
+    CloudSyncService::notifyUrgentSync('clear_exit');
 
     echo json_encode([
         'ok'   => true,

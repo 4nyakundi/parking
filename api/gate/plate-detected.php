@@ -497,17 +497,9 @@ try {
     }
 
     $db->commit();
-    if ($cloudSyncSessionId !== null) {
-        CloudSyncService::syncSession($cloudSyncSessionId);
-    } elseif ($camera === 'entrance' && PHP_SAPI !== 'cli' && !empty($config['cloud_sync']['enabled'])) {
-        // Fast non-blocking relay so drivers scanning the QR code on the live domain see their vehicle right away.
-        CloudSyncService::pushEntranceDetection([
-            'plate_raw'     => $rawPlate,
-            'plate_clean'   => $cleanPlate,
-            'confidence'    => $confidence,
-            'snapshot_path' => $relSnapshotPath,
-            'created_at'    => date('Y-m-d H:i:s'),
-        ]);
+    if (PHP_SAPI !== 'cli' && !empty($config['cloud_sync']['enabled']) && ($cloudSyncSessionId !== null || $camera === 'entrance')) {
+        // Zero-blocking signal so the background sync daemon relays this event within ~2 seconds without stalling Apache or the ANPR camera stream.
+        CloudSyncService::notifyUrgentSync($cloudSyncSessionId !== null ? 'camera_exit_session' : 'camera_entrance');
     }
 
     echo json_encode([

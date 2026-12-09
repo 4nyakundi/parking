@@ -17,6 +17,7 @@ $user = require_role(['supervisor', 'admin'], true);
 $action = $_GET['action'] ?? ($_POST['action'] ?? 'status');
 require_once __DIR__ . '/../../includes/admin_actions.php';
 admin_require_mutation($action, ['trigger']);
+session_write_close();
 
 try {
     $db = get_db();
@@ -39,8 +40,10 @@ try {
 
         $intervalMinutes = max(1, (int)($sCfg['interval_minutes'] ?? 20));
         if (isset($health['age_seconds']) && (int)$health['age_seconds'] > ($intervalMinutes * 60 + 120)) { $health['status']='WARNING'; $health['message']='Synchronization report is stale'; }
-        $lastSyncedSession = $db->query('SELECT synced_at FROM parking_sessions WHERE synced_to_cloud = 1 AND synced_at IS NOT NULL ORDER BY synced_at DESC LIMIT 1')->fetchColumn();
-        $lastSyncedAt = CloudSyncService::lastSuccessfulSyncAt() ?: ($lastSyncedSession ?: null);
+        $lastSyncedAt = CloudSyncService::lastSuccessfulSyncAt();
+        if (!$lastSyncedAt) {
+            $lastSyncedAt = $db->query('SELECT synced_at FROM parking_sessions WHERE synced_to_cloud = 1 AND synced_at IS NOT NULL ORDER BY synced_at DESC LIMIT 1')->fetchColumn() ?: null;
+        }
         $r2Cfg = $config['r2'] ?? [];
         $cloudDbCfg = $config['cloud_db'] ?? [];
 

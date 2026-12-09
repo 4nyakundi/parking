@@ -135,6 +135,8 @@ try {
         'OK',
         "Synced {$totalSessions} session(s), {$totalVehicles} vehicle(s), {$totalMedia} R2, pulled {$totalPulled} QR (every {$interval}m)"
     );
+    // Keep local polling table lean automatically
+    CloudSyncService::pruneLocalEvents(get_db(), 24, 200);
 } catch (Throwable $e) {
     error_log('SYNC WORKER ERROR: ' . $e->getMessage());
     updateCloudHealth('ERROR', 'Worker exception: ' . $e->getMessage());

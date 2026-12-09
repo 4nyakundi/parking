@@ -1,13 +1,17 @@
 <?php
 /**
- * Mombasa Mall Basement Parking - Continuous 2-Minute Cloud Sync Daemon
+ * Mombasa Mall Basement Parking - Continuous Mother-PC Cloud Sync Daemon
  *
  * Runs persistently on the on-premise XAMPP mother computer:
- *  - Uses an exclusive lockfile so only one daemon instance runs at a time
- *  - Syncs sessions, registered vehicles, incoming camera reads, R2 pictures,
- *    and hardware health to the live domain every 2 minutes (configured interval)
- *  - Pulls back pending mobile QR driver check-ins from the live domain
- *  - Recovers gracefully from temporary internet outages without crashing
+ *  - Exclusive lockfile guarantees only one daemon instance runs at a time
+ *  - Reacts to urgent gate signals (`sync-urgent.flag`) within 2 seconds so incoming
+ *    camera plates & new check-ins reach mombasamall.co.ke immediately without EVER
+ *    blocking Apache or the guard tablet
+ *  - Runs full scheduled 2-minute reconciliation cycles (sessions, vehicles, staff
+ *    roster, destinations, recent shifts, camera reads, R2 pictures, device health,
+ *    and pulls back mobile QR driver sign-ins)
+ *  - Runs lightweight hourly local DB maintenance (prunes >24h `events` rows & stale
+ *    abandoned pending visitors) so XAMPP stays fast and light permanently
  */
 
 declare(strict_types=1);
@@ -49,27 +53,29 @@ $config = get_config();
 $syncCfg = $config['cloud_sync'] ?? [];
 $intervalMinutes = max(1, (int)($syncCfg['interval_minutes'] ?? 2));
 $batchSize = max(1, min(500, (int)($syncCfg['batch_size'] ?? 100)));
+$lastMaintenanceAt = 0;
+$lastUrgentRunAt = 0;
 
-daemon_log("Cloud Sync Daemon started (PID=" . getmypid() . ", interval={$intervalMinutes}m, batch={$batchSize})", $logFile);
+daemon_log("Mother-PC Cloud Sync Daemon started (PID=" . getmypid() . ", interval={$intervalMinutes}m, batch={$batchSize})", $logFile);
 
 while (true) {
-    $cycleStart = time();
     try {
         $config = get_config();
         $syncCfg = $config['cloud_sync'] ?? [];
         $intervalMinutes = max(1, (int)($syncCfg['interval_minutes'] ?? 2));
         $batchSize = max(1, min(500, (int)($syncCfg['batch_size'] ?? 100)));
+        $now = time();
 
-        if (empty($syncCfg['enabled'])) {
-            daemon_log('Cloud sync disabled in configuration. Waiting...', $logFile);
-        } else {
+        if (!empty($syncCfg['enabled'])) {
+            // 1. Check for scheduled 2-minute full sync cycle
             $schedule = CloudSyncService::claimScheduledRun($intervalMinutes);
             if ($schedule['due']) {
+                CloudSyncService::consumeUrgentSync(); // Covered by full segment
                 $res = CloudSyncService::syncPendingBatch($batchSize);
                 if (!empty($res['ok'])) {
                     daemon_log(
                         sprintf(
-                            'OK: +%d sessions, +%d vehicles, +%d R2, pulled %d QR check-in(s)',
+                            'SCHEDULED OK: +%d sessions, +%d vehicles, +%d R2, pulled %d QR check-in(s)',
                             (int)($res['session_count'] ?? 0),
                             (int)($res['vehicle_count'] ?? 0),
                             (int)($res['media_count'] ?? 0),
@@ -78,17 +84,48 @@ while (true) {
                         $logFile
                     );
                 } else {
-                    daemon_log('WARN: Sync cycle failed: ' . (string)($res['error'] ?? 'Unknown error'), $logFile);
+                    daemon_log('SCHEDULED WARN: ' . (string)($res['error'] ?? 'Unknown error'), $logFile);
+                }
+                $lastUrgentRunAt = time();
+            } else {
+                // 2. React to urgent incoming camera reads / guard approvals within ~2s (rate-limited to max once every 5s)
+                $urgentReason = ($now - $lastUrgentRunAt >= 5) ? CloudSyncService::consumeUrgentSync() : null;
+                if ($urgentReason !== null) {
+                    $delta = CloudSyncService::syncUrgentDelta(25);
+                    $lastUrgentRunAt = time();
+                    if (!empty($delta['ok'])) {
+                        daemon_log(
+                            sprintf(
+                                'URGENT (%s) OK: +%d sessions, %d entrance reads, pulled %d QR',
+                                $urgentReason,
+                                (int)($delta['session_count'] ?? 0),
+                                (int)($delta['alpr_count'] ?? 0),
+                                (int)($delta['pulled_requests'] ?? 0)
+                            ),
+                            $logFile
+                        );
+                    } else {
+                        daemon_log("URGENT ({$urgentReason}) WARN: " . (string)($delta['error'] ?? 'Retry next tick'), $logFile);
+                    }
                 }
             }
+        }
+
+        // 3. Hourly lightweight local DB hygiene (keeps XAMPP fast and prevents events bloat)
+        if ($now - $lastMaintenanceAt >= 3600) {
+            $db = get_db();
+            $pruned = CloudSyncService::pruneLocalEvents($db, 24, 200);
+            $exp = $db->prepare("UPDATE visitors SET status = 'EXPIRED' WHERE status = 'PENDING' AND created_at < DATE_SUB(NOW(), INTERVAL 2 HOUR)");
+            $exp->execute();
+            $expired = $exp->rowCount();
+            if ($pruned > 0 || $expired > 0) {
+                daemon_log("HYGIENE: pruned {$pruned} old event(s), expired {$expired} abandoned pending visitor(s)", $logFile);
+            }
+            $lastMaintenanceAt = $now;
         }
     } catch (Throwable $e) {
         daemon_log('ERROR: ' . $e->getMessage(), $logFile);
     }
 
-    // Sleep in 5-second increments until the next 2-minute cycle
-    $sleepUntil = $cycleStart + ($intervalMinutes * 60);
-    while (time() < $sleepUntil) {
-        sleep(5);
-    }
+    sleep(2);
 }

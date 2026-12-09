@@ -11,6 +11,7 @@ require_once __DIR__ . '/../../includes/plate_helper.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 
 $user = require_role(['supervisor', 'admin'], true);
+session_write_close();
 
 $type     = $_GET['type'] ?? 'summary'; // 'summary', 'shift', 'destinations', 'overstay', 'export_csv'
 require_once __DIR__ . '/../../includes/admin_reports.php';
