@@ -63,6 +63,17 @@ $expStmt = $db->prepare("UPDATE visitors SET status = 'EXPIRED' WHERE status = '
 $expStmt->execute();
 echo "Expired " . $expStmt->rowCount() . " stale pending visitor row(s).\n";
 
-echo "\n=== 4. Analyzing Hot Tables ===\n";
-$db->query('ANALYZE TABLE parking_sessions, alpr_detections, visitors, events')->fetchAll();
+echo "\n=== 4. Cleaning Unsent WhatsApp Queue When Disabled ===\n";
+if (empty(get_config()['whatsapp']['enabled'])) {
+    $waDel = $db->exec("DELETE FROM whatsapp_queue WHERE status = 'pending'");
+    echo "Removed {$waDel} unsent pending WhatsApp queue row(s) (WhatsApp disabled in config).\n";
+    if ($waDel > 1000) {
+        $db->query('OPTIMIZE TABLE whatsapp_queue')->fetchAll();
+    }
+} else {
+    echo "WhatsApp enabled — skipping queue cleanup.\n";
+}
+
+echo "\n=== 5. Analyzing Hot Tables ===\n";
+$db->query('ANALYZE TABLE parking_sessions, alpr_detections, visitors, events, whatsapp_queue')->fetchAll();
 echo "Done.\n";

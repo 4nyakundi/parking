@@ -17,12 +17,16 @@ class WhatsAppService
      */
     public static function queueEntry(int $sessionId, string $phone, array $data): bool
     {
+        $config = get_config();
+        if (empty($config['whatsapp']['enabled'])) {
+            return false;
+        }
+
         $normalizedPhone = PhoneHelper::normalize($phone);
         if (!PhoneHelper::validate($normalizedPhone)) {
             return false;
         }
 
-        $config = require __DIR__ . '/../config/config.php';
         $template = $config['whatsapp']['template_entry'] ?? 'mombasa_parking_ticket';
 
         // Variables for template:
@@ -68,12 +72,16 @@ class WhatsAppService
      */
     public static function queueExit(int $sessionId, string $phone, array $data): bool
     {
+        $config = get_config();
+        if (empty($config['whatsapp']['enabled'])) {
+            return false;
+        }
+
         $normalizedPhone = PhoneHelper::normalize($phone);
         if (!PhoneHelper::validate($normalizedPhone)) {
             return false;
         }
 
-        $config = require __DIR__ . '/../config/config.php';
         $template = $config['whatsapp']['template_exit'] ?? 'mombasa_parking_exit';
 
         $durationHrs = floor($data['duration_minutes'] / 60);
@@ -113,7 +121,7 @@ class WhatsAppService
      */
     public static function sendViaMeta(string $phone, string $templateName, array $params): array
     {
-        $config = require __DIR__ . '/../config/config.php';
+        $config = get_config();
         $wCfg = $config['whatsapp'];
 
         if (empty($wCfg['enabled'])) {

@@ -276,7 +276,7 @@ function parking_camera_http_stream_get(string $url, string $user, string $pass,
     ];
 }
 
-function parking_camera_fetch_snapshot(array $config, string $camera, int $connectTimeout = 2, int $timeout = 3): array
+function parking_camera_fetch_snapshot(array $config, string $camera, int $connectTimeout = 2, int $timeout = 8): array
 {
     $role = $camera === 'exit' ? 'exit' : 'entrance';
     $camConfig = $config['alpr'][$role] ?? [];
@@ -288,6 +288,80 @@ function parking_camera_fetch_snapshot(array $config, string $camera, int $conne
     $lastErr = 'No configured camera endpoints';
     $useCurl = function_exists('curl_init');
 
+    // Fast concurrent race between Direct Camera and Primary NVR HTTPS via curl_multi:
+    // whichever delivers a complete valid JPEG first wins immediately (~600ms via NVR,
+    // with up to 8s headroom on direct camera fallback so large 600KB exit frames succeed).
+    if ($useCurl && function_exists('curl_multi_init') && count($endpoints) >= 2) {
+        $raceEndpoints = array_slice($endpoints, 0, 2);
+        $mh = curl_multi_init();
+        $handles = [];
+        foreach ($raceEndpoints as $idx => $ep) {
+            $ch = curl_init($ep['url']);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPAUTH       => CURLAUTH_DIGEST | CURLAUTH_BASIC,
+                CURLOPT_USERPWD        => "{$ep['user']}:{$ep['pass']}",
+                CURLOPT_CONNECTTIMEOUT => max(2, $connectTimeout),
+                CURLOPT_TIMEOUT        => max(6, $timeout),
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_SSL_VERIFYHOST => false,
+                CURLOPT_FOLLOWLOCATION => true,
+            ]);
+            curl_multi_add_handle($mh, $ch);
+            $handles[(int)$idx] = ['ch' => $ch, 'ep' => $ep];
+        }
+
+        $winner = null;
+        $running = null;
+        do {
+            do {
+                $mrc = curl_multi_exec($mh, $running);
+            } while ($mrc === CURLM_CALL_MULTI_PERFORM);
+
+            while ($info = curl_multi_info_read($mh)) {
+                $doneCh = $info['handle'];
+                foreach ($handles as $idx => $item) {
+                    if ($item['ch'] !== $doneCh) {
+                        continue;
+                    }
+                    $res = curl_multi_getcontent($doneCh);
+                    $code = (int)curl_getinfo($doneCh, CURLINFO_HTTP_CODE);
+                    $err = curl_error($doneCh);
+                    if ($code === 200 && is_string($res) && strlen($res) > 1000 && str_starts_with($res, "\xFF\xD8\xFF")) {
+                        $winner = [
+                            'ok'          => true,
+                            'binary'      => $res,
+                            'source'      => $item['ep']['source'],
+                            'latency_ms'  => (int)round((microtime(true) - $startTime) * 1000),
+                            'error'       => '',
+                            'camera_ip'   => $camIp,
+                            'nvr_channel' => $nvrChannel,
+                        ];
+                        break 2;
+                    }
+                    $lastErr = "{$item['ep']['source']} [HTTP {$code}]: " . ($err ?: 'No data');
+                }
+            }
+
+            if ($winner !== null) {
+                break;
+            }
+            if ($running > 0) {
+                curl_multi_select($mh, 0.2);
+            }
+        } while ($running > 0);
+
+        foreach ($handles as $item) {
+            curl_multi_remove_handle($mh, $item['ch']);
+        }
+        curl_multi_close($mh);
+
+        if ($winner !== null) {
+            return $winner;
+        }
+        $endpoints = array_slice($endpoints, 2);
+    }
+
     foreach ($endpoints as $ep) {
         if ($useCurl) {
             $ch = curl_init($ep['url']);
@@ -295,8 +369,8 @@ function parking_camera_fetch_snapshot(array $config, string $camera, int $conne
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_HTTPAUTH       => CURLAUTH_DIGEST | CURLAUTH_BASIC,
                 CURLOPT_USERPWD        => "{$ep['user']}:{$ep['pass']}",
-                CURLOPT_CONNECTTIMEOUT => $connectTimeout,
-                CURLOPT_TIMEOUT        => $timeout,
+                CURLOPT_CONNECTTIMEOUT => max(2, $connectTimeout),
+                CURLOPT_TIMEOUT        => max(5, $timeout),
                 CURLOPT_SSL_VERIFYPEER => false,
                 CURLOPT_SSL_VERIFYHOST => false,
                 CURLOPT_FOLLOWLOCATION => true,
@@ -304,7 +378,7 @@ function parking_camera_fetch_snapshot(array $config, string $camera, int $conne
             $res = curl_exec($ch);
             $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
             $err = curl_error($ch);
-            curl_close($ch);
+            unset($ch);
         } else {
             $streamRes = parking_camera_http_stream_get($ep['url'], $ep['user'], $ep['pass'], max(1, $timeout), max(0.5, (float)$connectTimeout));
             $res = $streamRes['body'];
@@ -312,7 +386,7 @@ function parking_camera_fetch_snapshot(array $config, string $camera, int $conne
             $err = $streamRes['err'];
         }
 
-        if ($code === 200 && is_string($res) && strlen($res) > 1000) {
+        if ($code === 200 && is_string($res) && strlen($res) > 1000 && str_starts_with($res, "\xFF\xD8\xFF")) {
             return [
                 'ok'          => true,
                 'binary'      => $res,

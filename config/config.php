@@ -213,7 +213,7 @@ $config = [
     // ---------------------------------------------------------
     'paths' => [
         'snapshots' => __DIR__ . '/../storage/snapshots',
-        'backups'   => 'D:\\ParkingBackups', // Nightly backup directory
+        'backups'   => 'E:\\ParkingBackups', // Nightly backup directory (250 GB data drive)
         'logs'      => __DIR__ . '/../storage/logs',
     ],
 ];
