@@ -14,6 +14,7 @@ $portalRequested = isset($_GET['portal']) || isset($_GET['hub']) || isset($_GET[
 
 // Main entrance page: always launch Driver Self Sign-In for all visitors
 if (!$portalRequested) {
+    header('Cache-Control: no-store');
     header('Location: ./driver/');
     exit;
 }

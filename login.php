@@ -11,7 +11,13 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/session.php';
 
 $notice = (string)($_GET['notice'] ?? '');
-$initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? (string)$_GET['tab'] : 'admin';
+$requestHost = strtolower((string)preg_replace('/:\d+$/', '', (string)($_SERVER['HTTP_HOST'] ?? '')));
+$isLocalEdgeHost = $requestHost === ''
+    || in_array($requestHost, ['localhost', '127.0.0.1', '::1'], true)
+    || preg_match('/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/', $requestHost) === 1;
+$showGuardPin = $isLocalEdgeHost;
+$allowedTabs = $showGuardPin ? ['admin', 'guard', 'cloud'] : ['admin', 'cloud'];
+$initialTab = in_array($_GET['tab'] ?? '', $allowedTabs, true) ? (string)$_GET['tab'] : 'admin';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -79,7 +85,7 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
         .brand-subtitle { font-size: 11px; color: var(--text-muted); letter-spacing: 0.06em; text-transform: uppercase; font-weight: 700; }
 
         .role-tabs {
-            display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+            display: grid; grid-template-columns: repeat(<?= $showGuardPin ? 3 : 2 ?>, 1fr); gap: 6px;
             background: #f1f5f9; padding: 4px; border-radius: 8px;
             border: 1px solid #dbe6f2; margin-bottom: 20px;
         }
@@ -222,7 +228,7 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
                 <img src="./assets/img/logo-wordmark.png" alt="Mombasa Mall" class="brand-logo-wordmark">
             </div>
             <h1 class="brand-title">Staff &amp; Management Login</h1>
-            <p class="brand-subtitle">Guard, Admin &amp; Cloud Panel Access Gateway</p>
+            <p class="brand-subtitle"><?= $showGuardPin ? 'Guard, Admin &amp; Cloud Panel Access Gateway' : 'Admin, Supervisor &amp; Cloud Panel Access Gateway' ?></p>
         </div>
 
         <?php if ($notice === 'logged_out'): ?>
@@ -233,7 +239,9 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
 
         <div class="role-tabs" role="tablist" aria-label="Select access portal">
             <button type="button" class="role-tab <?= $initialTab === 'admin' ? 'active' : '' ?>" data-tab="admin" role="tab">Admin / Sup</button>
+            <?php if ($showGuardPin): ?>
             <button type="button" class="role-tab <?= $initialTab === 'guard' ? 'active' : '' ?>" data-tab="guard" role="tab">Guard PIN</button>
+            <?php endif; ?>
             <button type="button" class="role-tab <?= $initialTab === 'cloud' ? 'active' : '' ?>" data-tab="cloud" role="tab">Cloud Panel</button>
         </div>
 
@@ -292,7 +300,8 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
             </form>
         </div>
 
-        <!-- Guard PIN Login Panel -->
+        <?php if ($showGuardPin): ?>
+        <!-- Guard PIN Login Panel (Local Gate Station LAN Only) -->
         <div id="guardPanel" <?= $initialTab === 'guard' ? '' : 'hidden' ?>>
             <p style="text-align:center; font-size:12px; color:var(--text-muted); font-weight:600; margin-bottom:4px;">
                 Enter your 4&ndash;6 digit Guard Station PIN
@@ -316,6 +325,7 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
                 <button type="button" class="key-btn enter-key" data-val="enter">ENTER</button>
             </div>
         </div>
+        <?php endif; ?>
 
         <div class="card-footer">
             Authorized Mombasa Mall Personnel Only.<br>
@@ -357,8 +367,8 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
             activeTab = tab;
             clearMessage();
             tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
-            const isGuard = tab === 'guard';
-            guardPanel.hidden = !isGuard;
+            const isGuard = tab === 'guard' && Boolean(guardPanel);
+            if (guardPanel) guardPanel.hidden = !isGuard;
             mgmtPanel.hidden = isGuard;
             if (!isGuard) {
                 const isCloud = tab === 'cloud';
@@ -478,24 +488,27 @@ $initialTab = in_array($_GET['tab'] ?? '', ['admin', 'guard', 'cloud'], true) ? 
                 showMessage(err.message, true);
             } finally { busy = false; }
         }
-        document.getElementById('guardKeypad').addEventListener('click', e => {
-            const btn = e.target.closest('.key-btn');
-            if (!btn) return;
-            const val = btn.dataset.val;
-            if (val === 'clear') { guardPin = ''; updatePinDots(); clearMessage(); }
-            else if (val === 'enter') { submitGuardPin(); }
-            else if (guardPin.length < 6) { guardPin += val; updatePinDots(); }
-        });
-        document.addEventListener('keydown', e => {
-            if (activeTab !== 'guard') return;
-            if (/^[0-9]$/.test(e.key)) {
-                e.preventDefault();
-                clearMessage();
-                if (guardPin.length < 6) { guardPin += e.key; updatePinDots(); }
-            }
-            else if (e.key === 'Backspace') { e.preventDefault(); clearMessage(); guardPin = guardPin.slice(0, -1); updatePinDots(); }
-            else if (e.key === 'Enter') { e.preventDefault(); submitGuardPin(); }
-        });
+        const guardKeypadEl = document.getElementById('guardKeypad');
+        if (guardKeypadEl) {
+            guardKeypadEl.addEventListener('click', e => {
+                const btn = e.target.closest('.key-btn');
+                if (!btn) return;
+                const val = btn.dataset.val;
+                if (val === 'clear') { guardPin = ''; updatePinDots(); clearMessage(); }
+                else if (val === 'enter') { submitGuardPin(); }
+                else if (guardPin.length < 6) { guardPin += val; updatePinDots(); }
+            });
+            document.addEventListener('keydown', e => {
+                if (activeTab !== 'guard') return;
+                if (/^[0-9]$/.test(e.key)) {
+                    e.preventDefault();
+                    clearMessage();
+                    if (guardPin.length < 6) { guardPin += e.key; updatePinDots(); }
+                }
+                else if (e.key === 'Backspace') { e.preventDefault(); clearMessage(); guardPin = guardPin.slice(0, -1); updatePinDots(); }
+                else if (e.key === 'Enter') { e.preventDefault(); submitGuardPin(); }
+            });
+        }
     })();
     </script>
 </body>
