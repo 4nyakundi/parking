@@ -15,7 +15,7 @@ function security_google_certificates(bool $refresh = false): array
                 if (preg_match('/^cache-control:.*max-age=(\d+)/i', $header, $matches)) $maxAge = max(30, min(3600, (int)$matches[1]));
                 return strlen($header);
             }]);
-        $body = curl_exec($curl); $status = curl_getinfo($curl, CURLINFO_HTTP_CODE); $errorNumber = curl_errno($curl); curl_close($curl);
+        $body = curl_exec($curl); $status = curl_getinfo($curl, CURLINFO_HTTP_CODE); $errorNumber = curl_errno($curl); unset($curl);
         if ($status !== 200 || !is_string($body) || strlen($body) > 65536) {
             error_log('GOOGLE PUBLIC CERTIFICATES: HTTP ' . $status . ', transport error ' . $errorNumber);
             throw new RuntimeException('Google verification is temporarily unavailable.');
@@ -34,7 +34,8 @@ function security_is_authorized_google_email(string $email, ?string $context = n
     try {
         if ($context === null) {
             $dbLocal = get_db();
-            if (security_find_account_by_google_email($dbLocal, 'local', $normalized)) return true;
+            $localAcc = security_find_account_by_google_email($dbLocal, 'local', $normalized);
+            if ($localAcc && in_array($localAcc['role'] ?? '', ['admin', 'supervisor'], true)) return true;
             try {
                 $cloudDb = security_cloud_db();
                 if (security_find_account_by_google_email($cloudDb, 'cloud', $normalized)) return true;
@@ -42,7 +43,12 @@ function security_is_authorized_google_email(string $email, ?string $context = n
             return false;
         }
         $db ??= security_context_db($context);
-        return security_find_account_by_google_email($db, $context, $normalized) !== null;
+        $acc = security_find_account_by_google_email($db, $context, $normalized);
+        if (!$acc) return false;
+        if ($context === 'local') {
+            return in_array($acc['role'] ?? '', ['admin', 'supervisor'], true);
+        }
+        return true;
     } catch (Throwable) {
         return false;
     }

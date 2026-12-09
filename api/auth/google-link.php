@@ -15,9 +15,16 @@ try {
     $account = security_account(security_context_db($context), $context, (int)$user['id']);
     if (!$account || empty($account['password_hash']) || !password_verify((string)($input['password'] ?? ''), $account['password_hash'])) throw new DomainException('Current password is incorrect.');
     $unlink = ($input['action'] ?? 'link') === 'unlink';
-    $authorizedEmail = strtolower((string)($account['google_email'] ?? security_profile($context, (int)$user['id'])['google_email'] ?? ''));
+    $isSysAdmin = security_is_system_admin($account, $context);
+    $authorizedEmail = strtolower(trim((string)($account['google_email'] ?? security_profile($context, (int)$user['id'])['google_email'] ?? '')));
     if ($authorizedEmail === '' && (string)($account['username'] ?? '') === 'admin') $authorizedEmail = 'mombasamall01@gmail.com';
-    $identity = $unlink ? null : security_verify_google_token((string)($input['id_token'] ?? ''), null, $authorizedEmail ?: null);
+    if ($unlink && !$isSysAdmin) {
+        throw new DomainException('Only the System Administrator can remove or revoke an authorized Google email.');
+    }
+    if (!$unlink && $authorizedEmail === '') {
+        throw new DomainException('No Google email has been authorized for this account yet. Only the System Administrator can authorize and assign Google Sign-In emails.');
+    }
+    $identity = $unlink ? null : security_verify_google_token((string)($input['id_token'] ?? ''), null, $authorizedEmail);
     if (security_ensure_google_column(security_context_db($context), $context)) {
         $table = $context === 'cloud' ? 'cloud_users' : 'users';
         security_context_db($context)->prepare("UPDATE {$table} SET google_email = ? WHERE id = ?")->execute([$unlink ? null : $identity['email'], $user['id']]);

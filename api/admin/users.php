@@ -14,6 +14,7 @@ require_once __DIR__ . '/../../includes/parking_operations.php';
 require_once __DIR__ . '/../../includes/phone_helper.php';
 require_once __DIR__ . '/../../includes/security.php';
 require_once __DIR__ . '/../../includes/account_security.php';
+require_once __DIR__ . '/../../includes/cloud_sync_service.php';
 
 $currUser = require_role(['supervisor', 'admin'], true);
 
@@ -95,6 +96,13 @@ try {
         if ($currUser['role'] !== 'admin' && ($role !== 'guard' || ($target && $target['role'] !== 'guard'))) {
             http_response_code(403); echo json_encode(['ok'=>false,'error'=>'Supervisors can manage guard accounts only.']); exit;
         }
+        if ($currUser['role'] !== 'admin' && $googleEmail !== '') {
+            http_response_code(403); echo json_encode(['ok'=>false,'error'=>'Only the System Administrator can authorize and assign Google Sign-In emails.']); exit;
+        }
+        if ($role === 'guard') {
+            // Guard accounts use local station PIN only — never Google Sign-In
+            $googleEmail = '';
+        }
         if (mb_strlen($fullName)>100 || mb_strlen($username)>50) throw new InvalidArgumentException('Name or username is too long.');
         if ($phone!=='' && !PhoneHelper::validate(PhoneHelper::normalize($phone))) throw new InvalidArgumentException('Enter a valid Kenyan phone number.');
         if ($googleEmail!=='' && !filter_var($googleEmail, FILTER_VALIDATE_EMAIL)) throw new InvalidArgumentException('Enter a valid Google email address.');
@@ -168,6 +176,7 @@ try {
             ]);
 
             $db->commit();
+            CloudSyncService::notifyUrgentSync('admin_user_updated');
             echo json_encode(['ok' => true, 'message' => 'User updated successfully.']);
             exit;
         } else {
@@ -226,6 +235,7 @@ try {
             ]);
 
             $db->commit();
+            CloudSyncService::notifyUrgentSync('admin_user_created');
             echo json_encode(['ok' => true, 'message' => 'User created successfully.']);
             exit;
         }
@@ -252,6 +262,7 @@ try {
 
             operation_audit($db,$currUser,'TOGGLE_USER_ACTIVE','users',(string)$targetId,['was_active'=>(bool)$target['is_active'],'is_active'=>(bool)$newActive]);
             $db->commit();
+            CloudSyncService::notifyUrgentSync('admin_user_toggled');
 
             echo json_encode(['ok' => true, 'message' => 'User active status updated.']);
             exit;

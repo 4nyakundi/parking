@@ -56,12 +56,13 @@ $deviceHealth   = $data['device_health'] ?? [];
 $alprDetections = $data['alpr_detections'] ?? [];
 $mediaAssets    = $data['media_assets'] ?? [];
 $staffUsers     = $data['staff_users'] ?? [];
+$cloudUsers     = $data['cloud_users'] ?? [];
 $destinations   = $data['destinations'] ?? [];
 
 if (!is_array($sessions) || !is_array($vehicles) || !is_array($deviceHealth) || !is_array($alprDetections) || !is_array($mediaAssets)
-    || !is_array($staffUsers) || !is_array($destinations)
+    || !is_array($staffUsers) || !is_array($cloudUsers) || !is_array($destinations)
     || count($sessions) + count($vehicles) > 1000 || count($deviceHealth) > 20 || count($alprDetections) > 50 || count($mediaAssets) > 500
-    || count($staffUsers) > 100 || count($destinations) > 200) {
+    || count($staffUsers) > 100 || count($cloudUsers) > 100 || count($destinations) > 200) {
     http_response_code(400);
     echo json_encode(['ok' => false, 'error' => 'Invalid or oversized sync segment.']);
     exit;
@@ -375,11 +376,22 @@ try {
         }
     }
 
-    // Mirror staff roster metadata (never overwrites existing domain passwords or PINs)
+    // Mirror System-Admin-authorized staff accounts & Google emails (never overwrites existing domain passwords or PINs)
     $hasUsersTable = (bool)$pdo->query("SHOW TABLES LIKE 'users'")->fetch();
     if ($hasUsersTable && $staffUsers) {
+        $hasUserGoogle = (bool)$pdo->query("SHOW COLUMNS FROM users LIKE 'google_email'")->fetch();
         $allowedRoles = ['guard', 'supervisor', 'admin'];
-        $uUpsert = $pdo->prepare('
+        $uUpsert = $hasUserGoogle ? $pdo->prepare('
+            INSERT INTO users (username, full_name, role, phone, google_email, is_active, last_login_at, created_at)
+            VALUES (:username, :full_name, :role, :phone, :google_email, :active, :last_login, :created_at)
+            ON DUPLICATE KEY UPDATE
+                full_name     = VALUES(full_name),
+                role          = VALUES(role),
+                phone         = COALESCE(NULLIF(VALUES(phone), ""), phone),
+                google_email  = VALUES(google_email),
+                is_active     = VALUES(is_active),
+                last_login_at = GREATEST(COALESCE(last_login_at, "1970-01-01"), COALESCE(VALUES(last_login_at), "1970-01-01"))
+        ') : $pdo->prepare('
             INSERT INTO users (username, full_name, role, phone, is_active, last_login_at, created_at)
             VALUES (:username, :full_name, :role, :phone, :active, :last_login, :created_at)
             ON DUPLICATE KEY UPDATE
@@ -392,7 +404,10 @@ try {
         foreach ($staffUsers as $su) {
             if (!is_array($su) || empty($su['username']) || empty($su['full_name'])) continue;
             $role = in_array($su['role'] ?? '', $allowedRoles, true) ? $su['role'] : 'guard';
-            $uUpsert->execute([
+            $gEmail = ($role !== 'guard' && !empty($su['google_email']) && filter_var($su['google_email'], FILTER_VALIDATE_EMAIL))
+                ? strtolower(substr(trim((string)$su['google_email']), 0, 150))
+                : null;
+            $uParams = [
                 ':username'   => substr((string)$su['username'], 0, 50),
                 ':full_name'  => substr((string)$su['full_name'], 0, 100),
                 ':role'       => $role,
@@ -400,6 +415,43 @@ try {
                 ':active'     => !empty($su['is_active']) ? 1 : 0,
                 ':last_login' => !empty($su['last_login_at']) ? (string)$su['last_login_at'] : null,
                 ':created_at' => !empty($su['created_at']) ? (string)$su['created_at'] : date('Y-m-d H:i:s'),
+            ];
+            if ($hasUserGoogle) {
+                $uParams[':google_email'] = $gEmail;
+            }
+            $uUpsert->execute($uParams);
+        }
+    }
+
+    // Mirror System-Admin-authorized Cloud Panel accounts & Google emails (never overwrites existing domain passwords)
+    $hasCloudUsersTable = (bool)$pdo->query("SHOW TABLES LIKE 'cloud_users'")->fetch();
+    if ($hasCloudUsersTable && $cloudUsers) {
+        $allowedCloudRoles = ['management', 'executive'];
+        $cuUpsert = $pdo->prepare('
+            INSERT INTO cloud_users (username, password_hash, full_name, role, google_email, is_active, must_change_password, created_at)
+            VALUES (:username, :pw_hash, :full_name, :role, :google_email, :active, :must_change, :created_at)
+            ON DUPLICATE KEY UPDATE
+                full_name    = VALUES(full_name),
+                role         = VALUES(role),
+                google_email = VALUES(google_email),
+                is_active    = VALUES(is_active)
+        ');
+        foreach ($cloudUsers as $cu) {
+            if (!is_array($cu) || empty($cu['username']) || empty($cu['full_name'])) continue;
+            $cRole = in_array($cu['role'] ?? '', $allowedCloudRoles, true) ? $cu['role'] : 'executive';
+            $cgEmail = (!empty($cu['google_email']) && filter_var($cu['google_email'], FILTER_VALIDATE_EMAIL))
+                ? strtolower(substr(trim((string)$cu['google_email']), 0, 150))
+                : null;
+            // For brand-new synced cloud users without a domain password yet, store an unusable sentinel hash so they sign in via authorized Google Sign-In until password is set
+            $cuUpsert->execute([
+                ':username'     => substr((string)$cu['username'], 0, 50),
+                ':pw_hash'      => '!google-only-until-set',
+                ':full_name'    => substr((string)$cu['full_name'], 0, 100),
+                ':role'         => $cRole,
+                ':google_email' => $cgEmail,
+                ':active'       => !empty($cu['is_active']) ? 1 : 0,
+                ':must_change'  => !empty($cu['must_change_password']) ? 1 : 0,
+                ':created_at'   => !empty($cu['created_at']) ? (string)$cu['created_at'] : date('Y-m-d H:i:s'),
             ]);
         }
     }

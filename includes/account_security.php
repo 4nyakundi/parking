@@ -164,3 +164,34 @@ function security_account(PDO $db, string $context, int $id): ?array
     $q->execute([$id]);
     return $q->fetch(PDO::FETCH_ASSOC) ?: null;
 }
+
+/**
+ * Only the System Administrator (an active local `admin` account) has authority
+ * to authorize Gmail addresses and grant Admin, Supervisor, or Cloud Panel permissions.
+ */
+function security_is_system_admin(array $user, string $context = 'local'): bool
+{
+    if ($context === 'local') {
+        return ($user['role'] ?? '') === 'admin' && (!isset($user['is_active']) || !empty($user['is_active']));
+    }
+
+    // Cloud session: allow ONLY if this account's authorized email belongs to an active System Administrator in `users`
+    try {
+        $db = get_db();
+        if (!empty($_SESSION['user_id']) && !empty($_SESSION['mfa_verified'])) {
+            $localAcc = security_account($db, 'local', (int)$_SESSION['user_id']);
+            if ($localAcc && ($localAcc['role'] ?? '') === 'admin' && !empty($localAcc['is_active'])) {
+                return true;
+            }
+        }
+        $profile = security_profile('cloud', (int)($user['id'] ?? 0));
+        $email = strtolower(trim((string)($user['google_email'] ?? $profile['google_email'] ?? '')));
+        if ($email === '') {
+            return false;
+        }
+        $localMatch = security_find_account_by_google_email($db, 'local', $email);
+        return $localMatch !== null && ($localMatch['role'] ?? '') === 'admin' && !empty($localMatch['is_active']);
+    } catch (Throwable) {
+        return false;
+    }
+}

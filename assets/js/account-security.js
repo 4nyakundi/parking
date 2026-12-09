@@ -98,7 +98,7 @@
 
     let cloudUsers = [];
     let localUsers = [];
-    let activeFilter = 'cloud';
+    let activeFilter = 'all';
     let muBusy = false;
 
     const ROLE_OPTIONS = {
@@ -157,9 +157,9 @@
 
     function resetMuForm() {
         muId.value = '0';
-        muScope.disabled = window.parkingSecurityContext === 'cloud';
-        muScope.value = 'cloud';
-        syncRoleDropdown('cloud', 'management');
+        muScope.disabled = false;
+        muScope.value = 'local';
+        syncRoleDropdown('local', 'supervisor');
         muFullName.value = '';
         muUsername.value = '';
         muGoogleEmail.value = '';

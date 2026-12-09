@@ -14,6 +14,7 @@ header('Cache-Control: no-store');
 require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../../includes/management_auth.php';
 require_once __DIR__ . '/../../includes/admin_actions.php';
+require_once __DIR__ . '/../../includes/cloud_sync_service.php';
 
 $raw = file_get_contents('php://input');
 $input = json_decode($raw ?: 'null', true);
@@ -26,9 +27,10 @@ $action = (string)($_GET['action'] ?? ($input['action'] ?? 'list'));
 
 if ($callerContext === 'cloud') {
     $currUser = security_require_cloud(true, false);
-    if (($currUser['role'] ?? '') !== 'management') {
+    $cloudAcc = security_account(security_cloud_db(), 'cloud', (int)$currUser['id']) ?: $currUser;
+    if (!security_is_system_admin($cloudAcc, 'cloud')) {
         http_response_code(403);
-        echo json_encode(['ok' => false, 'error' => 'Only Cloud Management administrators can manage user accounts.']);
+        echo json_encode(['ok' => false, 'error' => 'Only the System Administrator can authorize emails and grant Admin, Supervisor, or Cloud Panel permissions.']);
         exit;
     }
 } else {
@@ -36,8 +38,10 @@ if ($callerContext === 'cloud') {
 }
 
 admin_require_mutation($action, ['save', 'toggle_active']);
+session_write_close();
 
-$allowedScopes = $callerContext === 'local' ? ['cloud', 'local'] : ['cloud'];
+// System Administrator is the sole authority for granting Admin, Supervisor, and Cloud Panel permissions.
+$allowedScopes = ['cloud', 'local'];
 
 function managed_users_fetch_scope(string $scope): array
 {
@@ -205,6 +209,7 @@ try {
             });
 
             $db->commit();
+            CloudSyncService::notifyUrgentSync('managed_user_updated');
             security_auth_event($scope, $targetId, 'MANAGED_USER_UPDATED');
             echo json_encode([
                 'ok'      => true,
@@ -239,6 +244,7 @@ try {
         });
 
         $db->commit();
+        CloudSyncService::notifyUrgentSync('managed_user_created');
         security_auth_event($scope, $newId, 'MANAGED_USER_CREATED');
 
         $otpNote = $googleEmail !== ''
@@ -282,6 +288,7 @@ try {
             $profile['version'] = (int)($profile['version'] ?? 0) + 1;
         });
         $db->commit();
+        CloudSyncService::notifyUrgentSync('managed_user_toggled');
 
         security_auth_event($scope, $targetId, $newActive ? 'MANAGED_USER_REACTIVATED' : 'MANAGED_USER_DEACTIVATED');
         echo json_encode([

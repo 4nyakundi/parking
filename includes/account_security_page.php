@@ -8,10 +8,8 @@ $db = security_context_db($portalContext);
 $account = security_account($db, $portalContext, (int)$user['id']);
 $forced = security_must_change_password($account, $portalContext);
 $profile = security_profile($portalContext, (int)$user['id']);
-$canManageUsers = !$forced && (
-    ($portalContext === 'local' && ($user['role'] ?? '') === 'admin')
-    || ($portalContext === 'cloud' && ($user['role'] ?? '') === 'management')
-);
+$isSystemAdmin = security_is_system_admin($account ?: $user, $portalContext);
+$canManageUsers = !$forced && $isSystemAdmin;
 $ownGoogleEmail = strtolower(trim((string)($account['google_email'] ?? $profile['google_email'] ?? '')));
 $title = $portalContext === 'cloud' ? 'Cloud Executive Account Security' : 'Facility Admin Account Security';
 $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
@@ -492,11 +490,11 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
         <section class="sec-card admin-users-card" id="managedUsersSection">
             <h2>
                 <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="2.2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                Cloud &amp; System User Access Management
+                System Admin &mdash; Google Email Authorization &amp; Portal Permissions
             </h2>
             <p class="sec-card-desc">
-                Create and manage Cloud Executive and Management accounts with a system password and an authorized Gmail address.
-                Each user can sign in using either their password or <strong>Sign in with Google</strong>, and their 6-digit login OTP code is sent directly to their assigned Gmail account.
+                Only the <strong>System Administrator</strong> authorizes Gmail accounts and grants portal access for <strong>Admin</strong>, <strong>Supervisor</strong>, or <strong>Cloud Panel</strong>.
+                Authorized users can sign in with their password or <strong>Sign in with Google</strong> strictly on the portal(s) granted below, with 6-digit OTP verification routed to their approved Gmail.
             </p>
 
             <div id="managedUsersMsg" role="status" hidden></div>
@@ -511,20 +509,18 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
                     <input type="hidden" id="muId" value="0">
                     <div class="form-grid">
                         <div class="form-group">
-                            <label for="muScope">Portal Access</label>
-                            <select id="muScope" <?= $portalContext === 'cloud' ? 'disabled' : '' ?>>
-                                <option value="cloud" selected>Cloud Dashboard (Remote Executive / Management)</option>
-                                <?php if ($portalContext === 'local'): ?>
-                                    <option value="local">Facility Admin / Supervisor Portal</option>
-                                <?php endif; ?>
+                            <label for="muScope">Grant Portal Permission</label>
+                            <select id="muScope">
+                                <option value="local" selected>Admin / Supervisor Portal (Facility Control)</option>
+                                <option value="cloud">Cloud Panel (Executive Cloud Dashboard)</option>
                             </select>
                         </div>
 
                         <div class="form-group">
                             <label for="muRole">Account Role</label>
                             <select id="muRole">
-                                <option value="management">Management (Full Cloud Access)</option>
-                                <option value="executive">Executive (Cloud Viewer)</option>
+                                <option value="supervisor">Supervisor (Operations &amp; Oversight)</option>
+                                <option value="admin">Administrator (Full System Authority)</option>
                             </select>
                         </div>
 
@@ -574,11 +570,9 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             </div>
 
             <div class="scope-tabs" id="muFilterTabs">
-                <button type="button" class="scope-tab active" data-filter="cloud">Cloud Users (<span id="muCountCloud">0</span>)</button>
-                <?php if ($portalContext === 'local'): ?>
-                    <button type="button" class="scope-tab" data-filter="local">Facility Admins &amp; Supervisors (<span id="muCountLocal">0</span>)</button>
-                    <button type="button" class="scope-tab" data-filter="all">All Accounts (<span id="muCountAll">0</span>)</button>
-                <?php endif; ?>
+                <button type="button" class="scope-tab active" data-filter="all">All Authorized Users (<span id="muCountAll">0</span>)</button>
+                <button type="button" class="scope-tab" data-filter="local">Admin / Supervisors (<span id="muCountLocal">0</span>)</button>
+                <button type="button" class="scope-tab" data-filter="cloud">Cloud Panel (<span id="muCountCloud">0</span>)</button>
             </div>
 
             <div class="table-wrap">
@@ -649,15 +643,21 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
             <?php endif; ?>
 
             <p class="sec-card-desc">
-                Connect your administrator-verified Google Account. When logging in with Google or password, two-step email OTP verification is delivered to your authorized Gmail address.
+                <?php if ($ownGoogleEmail !== ''): ?>
+                    Your Gmail address has been pre-authorized by the <strong>System Administrator</strong>. Confirm your password below to bind Google Sign-In to this device/account.
+                <?php else: ?>
+                    Google Sign-In emails are authorized exclusively by the <strong>System Administrator</strong>. Contact your System Administrator to authorize your Gmail address and portal permissions.
+                <?php endif; ?>
             </p>
 
+            <?php if ($ownGoogleEmail !== '' || $isSystemAdmin): ?>
             <div class="form-group">
                 <label for="googlePassword">Confirm Current System Password</label>
-                <input id="googlePassword" type="password" autocomplete="current-password" placeholder="Confirm your password to authorize changes">
+                <input id="googlePassword" type="password" autocomplete="current-password" placeholder="Confirm your password to verify Google Sign-In">
             </div>
 
             <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                <?php if ($ownGoogleEmail !== ''): ?>
                 <button type="button" id="linkGoogle" class="btn-action google">
                     <svg viewBox="0 0 18 18" width="16" height="16">
                         <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.616z"/>
@@ -665,12 +665,14 @@ $escape = fn(string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTIT
                         <path fill="#FBBC05" d="M3.964 10.707c-.18-.54-.282-1.117-.282-1.707s.102-1.167.282-1.707V4.961H.957C.347 6.175 0 7.55 0 9s.347 2.825.957 4.039l3.007-2.332z"/>
                         <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0 5.482 0 2.438 2.017.957 4.961L3.964 7.293C4.672 5.166 6.656 3.58 9 3.58z"/>
                     </svg>
-                    Link Verified Google Account
+                    Verify &amp; Link Authorized Google Account
                 </button>
-                <?php if (!empty($profile['google_subject']) || $ownGoogleEmail !== ''): ?>
+                <?php endif; ?>
+                <?php if ($isSystemAdmin && (!empty($profile['google_subject']) || $ownGoogleEmail !== '')): ?>
                     <button type="button" class="btn-action secondary" id="unlinkGoogle">Remove Google Account</button>
                 <?php endif; ?>
             </div>
+            <?php endif; ?>
         </section>
         <?php endif; ?>
 

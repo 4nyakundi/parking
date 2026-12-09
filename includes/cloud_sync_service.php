@@ -273,6 +273,7 @@ class CloudSyncService
             $deviceHealth = self::fetchDeviceHealth($db);
             $alprDetections = self::fetchRecentEntrancePlates($db);
             $staffUsers = $sessionsOnly ? [] : self::fetchStaffUsers($db);
+            $cloudUsers = $sessionsOnly ? [] : self::fetchCloudUsers($db);
             $destinations = $sessionsOnly ? [] : self::fetchDestinations($db);
 
             // Upload any new entry/exit/ALPR snapshots to Cloudflare R2 before syncing records
@@ -290,7 +291,8 @@ class CloudSyncService
                 $pulledRequests,
                 null,
                 $staffUsers,
-                $destinations
+                $destinations,
+                $cloudUsers
             );
             if (!$ok) {
                 return ['ok' => false, 'error' => 'Failed to synchronize the segment to Cloud Mirror. Local records remain unchanged.'];
@@ -659,12 +661,33 @@ class CloudSyncService
     private static function fetchStaffUsers(PDO $db): array
     {
         try {
-            return $db->query('
-                SELECT username, full_name, role, phone, is_active, last_login_at, created_at
+            $hasGoogle = (bool)$db->query("SHOW COLUMNS FROM users LIKE 'google_email'")->fetch();
+            $gCol = $hasGoogle ? ', google_email' : '';
+            return $db->query("
+                SELECT username, full_name, role, phone, is_active, last_login_at, created_at{$gCol}
                 FROM users
                 ORDER BY id ASC
                 LIMIT 100
-            ')->fetchAll();
+            ")->fetchAll();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    private static function fetchCloudUsers(PDO $db): array
+    {
+        try {
+            if (!(bool)$db->query("SHOW TABLES LIKE 'cloud_users'")->fetch()) {
+                return [];
+            }
+            $hasGoogle = (bool)$db->query("SHOW COLUMNS FROM cloud_users LIKE 'google_email'")->fetch();
+            $gCol = $hasGoogle ? ', google_email' : '';
+            return $db->query("
+                SELECT username, full_name, role, is_active, must_change_password, created_at{$gCol}
+                FROM cloud_users
+                ORDER BY id ASC
+                LIMIT 100
+            ")->fetchAll();
         } catch (Throwable) {
             return [];
         }
@@ -862,7 +885,8 @@ class CloudSyncService
         int &$pulledRequests = 0,
         ?int $timeoutOverride = null,
         array $staffUsers = [],
-        array $destinations = []
+        array $destinations = [],
+        array $cloudUsers = []
     ): bool {
         if (!$sessions && !$vehicles && !$mediaAssets && !$heartbeat) {
             return true;
@@ -907,6 +931,9 @@ class CloudSyncService
                 ];
                 if ($staffUsers) {
                     $payload['staff_users'] = $staffUsers;
+                }
+                if ($cloudUsers) {
+                    $payload['cloud_users'] = $cloudUsers;
                 }
                 if ($destinations) {
                     $payload['destinations'] = $destinations;

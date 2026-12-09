@@ -39,11 +39,15 @@ try {
             $account = security_find_account_by_google_email($db, $context, $identity['email']);
             if ($account) $reservations[] = security_rate_reserve(($context === 'cloud' ? 'cloud-' : '') . 'login-user-id:' . (int)$account['id'], 5);
         }
+        $portalLabel = $context === 'cloud' ? 'Cloud Panel' : 'Admin / Supervisor';
+        if ($account && $context === 'local' && !in_array($account['role'] ?? '', ['admin', 'supervisor'], true)) {
+            throw new DomainException('This Google account (' . htmlspecialchars($identity['email']) . ') does not have Admin / Supervisor permission. Only the System Administrator can grant access to this portal.');
+        }
         if (!$account || !security_google_is_linked($account, $context, $identity)) {
-            throw new DomainException('This Google account (' . htmlspecialchars($identity['email']) . ') has not been authorized by the administrator. Contact your administrator to verify your Google account.');
+            throw new DomainException('This Google account (' . htmlspecialchars($identity['email']) . ') is not authorized for ' . $portalLabel . ' access. Only the System Administrator can authorize emails and grant portal permissions.');
         }
         $googleEmail = !empty($account['google_email']) ? (string)$account['google_email'] : (string)$identity['email'];
-    } elseif (!$account || empty($account['password_hash']) || !password_verify((string)($input['password'] ?? ''), $account['password_hash'])) {
+    } elseif (!$account || ($context === 'local' && !in_array($account['role'] ?? '', ['admin', 'supervisor'], true)) || empty($account['password_hash']) || !password_verify((string)($input['password'] ?? ''), $account['password_hash'])) {
         throw new DomainException('Invalid username or password.');
     }
     $result = security_begin_otp($account, $context, $method, false, null, $googleEmail);
