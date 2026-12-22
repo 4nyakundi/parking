@@ -27,6 +27,12 @@ if %ERRORLEVEL% neq 0 (
     pause
     exit /b 1
 )
+"%MYSQL%" -u root %DB_NAME% < "%PROJECT_DIR%\database\upgrade_outside_shops_20261218.sql"
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Failed to import the outside shops!
+    pause
+    exit /b 1
+)
 echo [OK] Schema imported successfully.
 
 echo.
