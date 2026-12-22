@@ -135,8 +135,7 @@
             font-family: var(--font); outline: none; transition: border-color 0.15s, box-shadow 0.15s;
         }
         .dest-search-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(17,111,199,0.10); }
-        .floor-tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
-        .floor-tabs::-webkit-scrollbar { display: none; }
+        .floor-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding-bottom: 4px; }
         .floor-tab {
             background: #f0f6fc; border: 1px solid var(--border); border-radius: 4px;
             padding: 5px 10px; font-size: 11px; font-weight: 700; color: var(--text-secondary);
@@ -842,7 +841,7 @@
                         </div>
                     </div>
 
-                    <div class="form-section-label">Destination / Store (45 Stores)</div>
+                    <div class="form-section-label">Destination / Store</div>
 
                     <!-- Selected store confirmation badge -->
                     <div id="selectedDestBanner" class="selected-dest-banner">
@@ -855,17 +854,18 @@
                                placeholder="Search store (e.g. Naivas, NCBA, Lovisa, Gym, Pizza)...">
                         
                         <div class="floor-tabs" id="driverFloorTabs">
-                            <button type="button" class="floor-tab active" data-floor="ALL">All (45)</button>
-                            <button type="button" class="floor-tab" data-floor="Ground Floor">Ground Floor (5)</button>
-                            <button type="button" class="floor-tab" data-floor="1st Floor">First Floor (17)</button>
-                            <button type="button" class="floor-tab" data-floor="2nd Floor">Second Floor (19)</button>
-                            <button type="button" class="floor-tab" data-floor="3rd Floor">Third Floor (4)</button>
+                            <button type="button" class="floor-tab active" data-floor="ALL">All</button>
+                            <button type="button" class="floor-tab" data-floor="Ground Floor">Ground Floor</button>
+                            <button type="button" class="floor-tab" data-floor="1st Floor">First Floor</button>
+                            <button type="button" class="floor-tab" data-floor="2nd Floor">Second Floor</button>
+                            <button type="button" class="floor-tab" data-floor="3rd Floor">Third Floor</button>
+                            <button type="button" class="floor-tab" data-floor="Outside Shops">Outside Shops</button>
                         </div>
                     </div>
 
                     <label style="display:block;margin:8px 0"><input type="checkbox" id="driverMultiStore" onchange="if(!this.checked){selectedDestinations=selectedDestinations.slice(0,1);selectedDestination=selectedDestinations[0]||'';renderStoresGrid();document.getElementById('selectedDestText').textContent=selectedDestination||'None';}"> Visit multiple stores</label>
                 <div class="dest-grid" id="driverDestGrid">
-                        <!-- Populated dynamically with all 45 shops by driver.js -->
+                        <!-- Populated by driver.js -->
                     </div>
                     <span id="destError" class="dest-error">Please select your destination store</span>
 

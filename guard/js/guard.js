@@ -1610,20 +1610,16 @@ function openVehicleIntakeModal(requestId) {
     // Destinations setup (Floor tabs & outlined shops)
     STATE.intakeDestinations=[];
     if(document.getElementById('intakeMultiStore')) document.getElementById('intakeMultiStore').checked=false;
-    let initialDest = isSelfCheckin ? (item.destination || '') : '';
-    if (STATE.destinations && STATE.destinations.length > 0) {
-        const found = STATE.destinations.find(d => 
-            initialDest && (d.name.toLowerCase() === initialDest.toLowerCase() ||
-            d.name.toLowerCase().includes(initialDest.toLowerCase()))
-        );
+    let initialDest = isSelfCheckin ? (item.destinations?.[0] || item.destination || '') : '';
+    STATE.intakeActiveFloor = 'Ground Floor';
+    if (initialDest && STATE.destinations?.length) {
+        const name = initialDest.toLowerCase();
+        const found = STATE.destinations.find(d => d.name.toLowerCase() === name) ||
+            STATE.destinations.find(d => d.name.toLowerCase().includes(name));
         if (found) {
             initialDest = found.name;
             STATE.intakeActiveFloor = found.floor_level || 'Ground Floor';
-        } else {
-            STATE.intakeActiveFloor = 'Ground Floor';
         }
-    } else {
-        STATE.intakeActiveFloor = 'Ground Floor';
     }
 
     STATE.intakeSelectedDest = initialDest;
@@ -1680,6 +1676,7 @@ function openVehicleIntakeModal(requestId) {
 function normalizeFloorLevel(fl) {
     if (!fl) return 'Ground Floor';
     const s = String(fl).toLowerCase().trim();
+    if (s === 'outside shops') return 'Outside Shops';
     if (s.includes('ground') || s === 'g') return 'Ground Floor';
     if (s.includes('1') || s.includes('first')) return '1st Floor';
     if (s.includes('2') || s.includes('second')) return '2nd Floor';
@@ -1726,14 +1723,15 @@ function renderIntakeShops() {
     const shops = allDests.filter(d => normalizeFloorLevel(d.floor_level) === normActive);
 
     if (shops.length === 0) {
-        grid.innerHTML = `<div style="grid-column:1/-1; padding:20px; text-align:center; color:var(--text-muted); font-size:12px;">No shops found on ${escapeHtml(activeFloor)}.</div>`;
+        grid.innerHTML = '<div style="grid-column:1/-1; padding:20px; text-align:center; color:var(--text-muted); font-size:12px;">No shops available in this tab.</div>';
         return;
     }
 
     shops.forEach(d => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        const isSel = (STATE.intakeDestinations || []).includes(d.name) || (STATE.intakeSelectedDest && (STATE.intakeSelectedDest.toLowerCase() === d.name.toLowerCase() || STATE.intakeSelectedDest.toLowerCase().includes(d.name.toLowerCase())));
+        const isSel = (STATE.intakeDestinations || []).includes(d.name) ||
+            STATE.intakeSelectedDest?.toLowerCase() === d.name.toLowerCase();
         btn.className = `intake-shop-btn ${isSel ? 'active' : ''}`;
         btn.setAttribute('data-name', d.name);
         btn.onclick = () => selectIntakeShop(d.name, btn);
