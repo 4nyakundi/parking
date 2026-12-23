@@ -1,8 +1,15 @@
 -- Add the outside shop directory without overwriting existing destinations.
+START TRANSACTION;
+
+-- Preserve the destination ID on installations that imported the original list.
+UPDATE `destinations`
+SET `name` = 'Makindu Electronics'
+WHERE `name` = 'Speaker' AND `floor_level` = 'Outside Shops' AND `category` = 'Outside Shops';
+
 INSERT INTO `destinations` (`name`, `floor_level`, `category`, `sort_order`) VALUES
     ('Jokate', 'Outside Shops', 'Outside Shops', 701),
     ('Tawakal', 'Outside Shops', 'Outside Shops', 702),
-    ('Speaker', 'Outside Shops', 'Outside Shops', 703),
+    ('Makindu Electronics', 'Outside Shops', 'Outside Shops', 703),
     ('Plan IT', 'Outside Shops', 'Outside Shops', 704),
     ('Best Deals Electornic', 'Outside Shops', 'Outside Shops', 705),
     ('Oraimo', 'Outside Shops', 'Outside Shops', 706),
@@ -19,5 +26,9 @@ INSERT INTO `destinations` (`name`, `floor_level`, `category`, `sort_order`) VAL
     ('Specious Phone', 'Outside Shops', 'Outside Shops', 717),
     ('Zacks Electronic', 'Outside Shops', 'Outside Shops', 718),
     ('Akhan Electronics', 'Outside Shops', 'Outside Shops', 719),
-    ('Amaya', 'Outside Shops', 'Outside Shops', 720)
+    ('Amaya', 'Outside Shops', 'Outside Shops', 720),
+    ('LinkBit', 'Outside Shops', 'Outside Shops', 721),
+    ('Victory', 'Outside Shops', 'Outside Shops', 722)
 ON DUPLICATE KEY UPDATE `id` = `id`;
+
+COMMIT;
